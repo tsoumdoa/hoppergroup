@@ -464,7 +464,7 @@ class Program
                 (double.NegativeInfinity, 0f), (-3.0, 0f), (-0.0, 0f), (0.0, 0f), (1.5, 1.5f), (999.5, 999.5f),
                 (1000.0, 1000f), (1000.5, 1000f), ((double)float.MaxValue, 1000f), (double.MaxValue, 1000f) })
             {
-                var actual = GroupMembershipManager.NormalizeExitScale(input);
+                var actual = GroupPlacementGeometry.NormalizeExitScale(input);
                 Assert(actual == expected, $"NormalizeExitScale({input}): expected {expected}, actual {actual}");
             }
         });

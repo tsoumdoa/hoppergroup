@@ -10,7 +10,7 @@ namespace HopperGroup
         private bool _enabled = true;
         private bool _debug;
         private bool _lastRefresh;
-        private double _exitScale = 1.0;
+        private double _exitScale = GroupPlacementGeometry.DefaultExitScale;
         private GH_Document _sessionDocument;
         private bool _contextUnloaded;
         private bool _active;
@@ -63,7 +63,7 @@ namespace HopperGroup
             DA.GetData(3, ref debug);
 
             _enabled = enabled;
-            _exitScale = GroupMembershipManager.NormalizeExitScale(exitScale);
+            _exitScale = GroupPlacementGeometry.NormalizeExitScale(exitScale);
             _debug = debug;
 
             var doc = OnPingDocument();

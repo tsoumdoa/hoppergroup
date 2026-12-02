@@ -15,14 +15,7 @@ namespace HopperGroup
 {
     internal sealed class GroupMembershipManager : IDisposable
     {
-        // Grasshopper layouts can round pivots to whole canvas units independently.
-        private const float TranslationTolerance = 1f;
-        private const float ExitSizeMultiplier = 1.5f;
-        private const float MinimumExitBuffer = 40f;
-        private const float MaximumExitBuffer = 120f;
         private const int MinimumGroupTapWindowMilliseconds = 650;
-        private const float DefaultExitScale = 1f;
-        private const float MaximumExitScale = 1000f;
         // Grasshopper's undo record name for a canvas drag. Membership records merge
         // into it only when BOTH hold: the gesture added exactly one undo record, and
         // the latest record has exactly (ordinally) this name.
@@ -64,7 +57,7 @@ namespace HopperGroup
         private bool _hasSettledLayout;
         private Point _mouseDownLocation;
         private int _undoCountAtMouseDown;
-        private float _exitScale = 1f;
+        private float _exitScale = GroupPlacementGeometry.DefaultExitScale;
 
         public string Status { get; private set; } = "Ready";
         private string ActiveStatus => $"Active · {_groups.Count} group{(_groups.Count == 1 ? "" : "s")}";
@@ -98,7 +91,7 @@ namespace HopperGroup
             // at configuration time for any caller.
             _owner = owner;
             _enabled = enabled && document != null && (_owner == null || !_owner.Locked);
-            _exitScale = NormalizeExitScale(exitScale);
+            _exitScale = GroupPlacementGeometry.NormalizeExitScale(exitScale);
             _debug = debug;
 
             if (documentChanged)
@@ -141,15 +134,6 @@ namespace HopperGroup
                 Status = "Off";
             }
             Guard("UpdateShortcutPrompt", () => _owner?.UpdateShortcutPrompt());
-        }
-
-        // One policy for both the component input and direct configuration: an invalid
-        // number falls back to the default, and the scale is clamped so exit bounds stay
-        // finite. NaN or infinite bounds would fail every containment check.
-        internal static float NormalizeExitScale(double value)
-        {
-            if (double.IsNaN(value)) return DefaultExitScale;
-            return (float)Math.Min(Math.Max(value, 0.0), MaximumExitScale);
         }
 
         public void RefreshAllObjects() =>
@@ -421,7 +405,7 @@ namespace HopperGroup
                     changes++;
                     Log($"Promoted {id} to parent group {parent.InstanceGuid} after group deletion.");
                 }
-                ExpireGroup(parent);
+                parent.ExpireCaches();
             }
 
             return changes;
@@ -511,11 +495,9 @@ namespace HopperGroup
                 var point = _canvas.Viewport.UnprojectPoint(e.Location);
                 // Explicit clicks include [lock] groups, independent of what GH
                 // selected (a component, the outline, or nothing at all).
-                var target = BuildObjectIndex(_document.Objects).Values.OfType<GH_Group>()
-                    .Where(group => !_shortcutObjectIds.Contains(group.InstanceGuid))
-                    .Select(group => TryCreateRegion(group, out var region) ? region : null)
-                    .Where(region => region != null && region.Bounds.Contains(point))
-                    .OrderBy(region => region.Area).FirstOrDefault();
+                var candidates = BuildObjectIndex(_document.Objects).Values.OfType<GH_Group>()
+                    .Where(group => !_shortcutObjectIds.Contains(group.InstanceGuid));
+                var target = FindShortcutTarget(candidates, point);
                 if (target != null && _hasMouseDownSnapshot
                     && Math.Abs(e.Location.X - _mouseDownLocation.X) <= 3
                     && Math.Abs(e.Location.Y - _mouseDownLocation.Y) <= 3
@@ -719,13 +701,15 @@ namespace HopperGroup
         {
             var client = _canvas.PointToClient(Control.MousePosition);
             if (!_canvas.ClientRectangle.Contains(client)) return null;
-            var point = _canvas.Viewport.UnprojectPoint(client);
-            // Innermost wins, as for a destination click.
-            return candidates
-                .Select(group => TryCreateRegion(group, out var region) ? region : null)
-                .Where(region => region != null && region.Bounds.Contains(point))
-                .OrderBy(region => region.Area).Select(region => region.Group).FirstOrDefault();
+            return FindShortcutTarget(candidates, _canvas.Viewport.UnprojectPoint(client))?.Group;
         }
+
+        // Explicit shortcuts choose the smallest hit region, including locked groups.
+        private static GroupRegion FindShortcutTarget(IEnumerable<GH_Group> candidates, PointF point) => candidates
+            .Select(group => TryCreateRegion(group, out var region) ? region : null)
+            .Where(region => region != null && region.Bounds.Contains(point))
+            .OrderBy(region => region.Area)
+            .FirstOrDefault();
 
         private void OnCanvasKeyUp(object sender, KeyEventArgs e) =>
             Guard("OnCanvasKeyUp", () => OnCanvasKeyUpCore(sender, e));
@@ -790,7 +774,7 @@ namespace HopperGroup
             _shortcutObjectIds.Clear();
             if (changes > 0)
             {
-                ExpireGroup(target);
+                target.ExpireCaches();
                 _document.IsModified = true;
                 Instances.InvalidateCanvas();
                 RebuildGroupCache();
@@ -1080,7 +1064,7 @@ namespace HopperGroup
 
                 if (!memberTranslation.HasValue || memberTranslation.Value == PointF.Empty
                     || (translation.HasValue
-                        && !TranslationsMatch(translation.Value, memberTranslation.Value)))
+                        && !GroupPlacementGeometry.TranslationsMatch(translation.Value, memberTranslation.Value)))
                 {
                     translation = null;
                     break;
@@ -1280,7 +1264,7 @@ namespace HopperGroup
         private static bool IsAutoLocked(GH_Group group) =>
             group.NickName?.IndexOf(AutoLockToken, StringComparison.OrdinalIgnoreCase) >= 0;
 
-        private bool TryCreateRegion(GH_Group group, out GroupRegion region)
+        private static bool TryCreateRegion(GH_Group group, out GroupRegion region)
         {
             region = null;
 
@@ -1329,15 +1313,16 @@ namespace HopperGroup
                 var target = hasCarriedParent ? null : _groups.Where(parent => parent.Id != child.Id
                         && !IsAutoLocked(parent.Group)
                         && !childContext.IsCarriedGroup(parent.Id)
-                        && GetArea(ParentBounds(parent)) > child.Area
-                        && ContainsRectangle(ParentBounds(parent), child.Bounds)
+                        && GroupPlacementGeometry.Area(ParentBounds(parent)) > child.Area
+                        && GroupPlacementGeometry.ContainsRectangle(ParentBounds(parent), child.Bounds)
                         && !GroupContainsDescendant(child.Group, parent.Id, objectsById))
-                    .OrderBy(parent => GetArea(ParentBounds(parent))).FirstOrDefault();
+                    .OrderBy(parent => GroupPlacementGeometry.Area(ParentBounds(parent))).FirstOrDefault();
                 var retained = false;
                 foreach (var parent in currentParents)
                 {
                     if (IsAutoLocked(parent.Group) || childContext.IsCarriedGroup(parent.Id) || parent.Id == target?.Id
-                        || (GetExitBounds(ParentBounds(parent), child.Bounds).IntersectsWith(child.Bounds)
+                        || (GroupPlacementGeometry.ExitBounds(ParentBounds(parent), child.Bounds, _exitScale)
+                            .IntersectsWith(child.Bounds)
                             && (target == null || GroupContainsDescendant(target.Group, parent.Id, objectsById))))
                     {
                         retained = true;
@@ -1345,7 +1330,7 @@ namespace HopperGroup
                     }
                     RecordGroupUndo(parent.Group, recordedGroups);
                     parent.Group.RemoveObject(child.Id);
-                    ExpireGroup(parent.Group);
+                    parent.Group.ExpireCaches();
                     changes++;
                     Log($"Removed nested group {child.Id} from {parent.Id}.");
                 }
@@ -1353,7 +1338,7 @@ namespace HopperGroup
                 {
                     RecordGroupUndo(target.Group, recordedGroups);
                     target.Group.AddObject(child.Id);
-                    ExpireGroup(target.Group);
+                    target.Group.ExpireCaches();
                     changes++;
                     Log($"Nested group {child.Id} inside {target.Id}.");
                 }
@@ -1385,7 +1370,7 @@ namespace HopperGroup
                     var movingMembers = members.Where(movedIds.Contains).ToList();
                     if (movingMembers.Count > 0 && movingMembers.All(id =>
                         _positionsAtMouseDown.TryGetValue(id, out var previous)
-                        && TranslationsMatch(GetMovementPosition(objectsById[id]), previous)))
+                        && GroupPlacementGeometry.TranslationsMatch(GetMovementPosition(objectsById[id]), previous)))
                     {
                         // On a sub-unit group drag, some layouts round back to their
                         // original pivots while others retain the fractional movement.
@@ -1525,13 +1510,7 @@ namespace HopperGroup
             }
 
             return translations.Any(translation => translations.Count(other =>
-                TranslationsMatch(translation, other)) > members.Count / 2);
-        }
-
-        private static bool TranslationsMatch(PointF left, PointF right)
-        {
-            return Math.Abs(left.X - right.X) <= TranslationTolerance
-                && Math.Abs(left.Y - right.Y) <= TranslationTolerance;
+                GroupPlacementGeometry.TranslationsMatch(translation, other)) > members.Count / 2);
         }
 
         private static void CollectLeafMembers(GH_Group group,
@@ -1601,12 +1580,12 @@ namespace HopperGroup
                 return 0;
             }
 
-            var center = GetObjectCenter(obj);
+            var center = GroupPlacementGeometry.Center(obj.Attributes.Bounds);
             var currentGroups = _groups
                 .Where(region => region.Group.ObjectIDs.Contains(obj.InstanceGuid))
                 .ToList();
-            RectangleF ExitBounds(GroupRegion region) => GetExitBounds(
-                exitReferences[region.Id], obj.Attributes.Bounds);
+            RectangleF ExitBounds(GroupRegion region) => GroupPlacementGeometry.ExitBounds(
+                exitReferences[region.Id], obj.Attributes.Bounds, _exitScale);
             var protectedGroups = currentGroups.Where(region => !selectionContext.IsCarriedGroup(region.Id)
                 && ExitBounds(region).Contains(center)).ToList();
             // Groups the object certainly leaves. An ancestor that reaches the
@@ -1645,7 +1624,7 @@ namespace HopperGroup
 
                 RecordGroupUndo(current.Group, recordedGroups);
                 current.Group.RemoveObject(obj.InstanceGuid);
-                ExpireGroup(current.Group);
+                current.Group.ExpireCaches();
                 changes++;
                 Log($"Removed {ObjectLabel(obj)} from group {current.Id}.");
             }
@@ -1654,7 +1633,7 @@ namespace HopperGroup
             {
                 RecordGroupUndo(target.Group, recordedGroups);
                 target.Group.AddObject(obj.InstanceGuid);
-                ExpireGroup(target.Group);
+                target.Group.ExpireCaches();
                 changes++;
                 Log($"Added {ObjectLabel(obj)} to group {target.Id}.");
             }
@@ -1663,17 +1642,17 @@ namespace HopperGroup
         }
 
         private GroupRegion FindInnermostContainingGroup(PointF point, SelectionContext selectionContext,
-            Func<GroupRegion, bool> eligible = null)
+            Func<GroupRegion, bool> eligible)
         {
             if (!selectionContext.HasCarriedGroups)
             {
                 return _groups.FirstOrDefault(region => !IsAutoLocked(region.Group)
-                    && region.Bounds.Contains(point) && (eligible == null || eligible(region)));
+                    && region.Bounds.Contains(point) && eligible(region));
             }
 
             // A carried group receives new members at its destination, not its old footprint.
             return _groups
-                .Where(region => !IsAutoLocked(region.Group) && (eligible == null || eligible(region)))
+                .Where(region => !IsAutoLocked(region.Group) && eligible(region))
                 .Select(region => selectionContext.IsCarriedGroup(region.Id)
                     ? new GroupRegion(region.Group, GetCurrentGroupBounds(region.Group))
                     : region)
@@ -1695,39 +1674,12 @@ namespace HopperGroup
                 && obj.Attributes.Bounds.Width > 0f && obj.Attributes.Bounds.Height > 0f;
         }
 
-        private static float GetArea(RectangleF bounds)
-        {
-            return bounds.Width * bounds.Height;
-        }
-
-        private static PointF GetObjectCenter(IGH_DocumentObject obj)
-        {
-            var bounds = obj.Attributes.Bounds;
-            return new PointF(bounds.Left + bounds.Width * 0.5f, bounds.Top + bounds.Height * 0.5f);
-        }
-
         private static PointF GetMovementPosition(IGH_DocumentObject obj)
         {
             // A Scribble pivots at corner A, which moves when rotating in place.
             // Its center preserves rotation behavior; components use stable pivots
             // so label and layout changes do not masquerade as translations.
-            return obj is GH_Scribble ? GetObjectCenter(obj) : obj.Attributes.Pivot;
-        }
-
-        private RectangleF GetExitBounds(RectangleF groupBounds, RectangleF dragBounds)
-        {
-            var exitBounds = groupBounds;
-            // Clamp before scaling so large panels remain easy to remove.
-            float Buffer(float size) => Math.Min(Math.Max(size * ExitSizeMultiplier,
-                MinimumExitBuffer), MaximumExitBuffer) * _exitScale;
-            exitBounds.Inflate(Buffer(dragBounds.Width), Buffer(dragBounds.Height));
-            return exitBounds;
-        }
-
-        private static bool ContainsRectangle(RectangleF outer, RectangleF inner)
-        {
-            return outer.Left <= inner.Left && outer.Top <= inner.Top
-                && outer.Right >= inner.Right && outer.Bottom >= inner.Bottom;
+            return obj is GH_Scribble ? GroupPlacementGeometry.Center(obj.Attributes.Bounds) : obj.Attributes.Pivot;
         }
 
         private void RecordGroupUndo(GH_Group group, HashSet<Guid> recordedGroups)
@@ -1738,11 +1690,6 @@ namespace HopperGroup
             }
 
             _document.UndoUtil.RecordGenericObjectEvent("HopperGroup membership", group);
-        }
-
-        private void ExpireGroup(GH_Group group)
-        {
-            group.ExpireCaches();
         }
 
         internal void Guard(string where, Action action)
@@ -1839,7 +1786,7 @@ namespace HopperGroup
                 Group = group;
                 Id = group.InstanceGuid;
                 Bounds = bounds;
-                Area = bounds.Width * bounds.Height;
+                Area = GroupPlacementGeometry.Area(bounds);
             }
 
             public GH_Group Group { get; }
