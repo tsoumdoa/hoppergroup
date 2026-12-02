@@ -10,6 +10,7 @@ using Grasshopper.Kernel;
 using Grasshopper.Kernel.Special;
 using Grasshopper.Kernel.Undo;
 using Grasshopper.Kernel.Undo.Actions;
+using Hopper.CanvasInput;
 
 namespace HopperGroup
 {
@@ -250,7 +251,7 @@ namespace HopperGroup
             _canvas.LostFocus += OnCanvasLostFocus;
             _canvas.DocumentChanged += OnCanvasDocumentChanged;
             _canvas.MouseWheel += OnCanvasMouseWheel;
-            _nativeShortcut = CanvasShortcutHook.Attach(_canvas, CanCaptureShortcut,
+            _nativeShortcut = CanvasShortcutHook.Attach(_canvas, Keys.G, CanCaptureShortcut,
                 DispatchNativeShortcut, () => Guard("ShortcutReset", ResetGroupTaps));
             Log("Subscribed to active Grasshopper canvas mouse events.");
         }

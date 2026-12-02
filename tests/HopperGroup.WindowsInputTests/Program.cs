@@ -6,6 +6,7 @@ using Grasshopper;
 using Grasshopper.GUI.Canvas;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Special;
+using Hopper.CanvasInput;
 using HopperGroup;
 
 internal static class Program

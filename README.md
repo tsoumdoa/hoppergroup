@@ -170,6 +170,11 @@ dotnet run --project tests/HopperGroup.WindowsInputTests -c Release
 
 These checks compile the production manager and native hook against real WinForms controls and a simulated GH document. They exercise queued keyboard messages, `TranslateMessage`, editor `KeyPreview` forwarding, text typing, focus, physical repeat, handle recreation, multiple component ownership, and coexistence with another canvas shortcut hook in both installation orders. A live Rhino/Grasshopper smoke test is still needed for the host's native interactions and plugin integration.
 
+`CanvasShortcutHook.cs` is kept in sync with the
+[canonical HopperFormat source](https://github.com/tsoumdoa/hopper-format/blob/main/CanvasShortcutHook.cs).
+Keep HopperGroup's key policy in `CanvasShortcutHook.Policy.cs`. Each build
+compiles its local copy of the handler.
+
 ## License
 
 HopperGroup is released under the [MIT License](LICENSE).
