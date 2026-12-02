@@ -16,7 +16,7 @@
   
   <PropertyGroup>
     <!-- Specifies information for Assembly and Yak -->
-    <Version>0.2.12</Version>
+    <Version>0.2.13</Version>
     <Title>HopperGroup</Title>
     <Company>AEC Tooling</Company>
     <Description>Automatic Grasshopper group membership manager</Description>
