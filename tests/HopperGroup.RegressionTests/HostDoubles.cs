@@ -387,7 +387,7 @@ namespace Grasshopper.Kernel.Special
         public void RemoveObject(Guid id) => ObjectIDs.Remove(id);
     }
 }
-namespace HopperGroup
+namespace Hopper.CanvasInput
 {
     // Native routing is covered separately with real WinForms HWNDs. This
     // membership suite keeps exercising the portable managed callback path.
@@ -397,6 +397,7 @@ namespace HopperGroup
         internal static bool HasReservedShortcut(Grasshopper.GUI.Canvas.GH_Canvas canvas,
             System.Windows.Forms.Keys key) => false;
         internal static IDisposable Attach(Grasshopper.GUI.Canvas.GH_Canvas canvas,
+            System.Windows.Forms.Keys key,
             Func<System.Windows.Forms.Keys, bool> eligible,
             Action<System.Windows.Forms.Keys, bool> dispatch, Action reset) => null;
     }

@@ -1,15 +1,16 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace HopperGroup
+namespace Hopper.CanvasInput
 {
+    // Canonical source for HopperFormat and HopperGroup. Each plugin compiles its
+    // own copy so the two hooks can coexist without a shared assembly dependency.
     // Subclass only the canvas HWND. Its WndProc runs before Control forwards a
     // key to the editor's KeyPreview handler (which can forward letters to Rhino).
     // An application-wide filter/hook would also intercept unrelated windows.
-    internal sealed class CanvasShortcutHook : NativeWindow
+    internal sealed partial class CanvasShortcutHook : NativeWindow
     {
         private const int KeyDown = 0x100, KeyUp = 0x101, Character = 0x102;
         private const int SystemKeyDown = 0x104, SystemKeyUp = 0x105, KillFocus = 0x8;
@@ -29,7 +30,7 @@ namespace HopperGroup
         private Keys _pressedKey;
         private readonly Dictionary<int, int> _pendingCharacters = new Dictionary<int, int>();
 
-        internal static IDisposable Attach(Control canvas, Func<Keys, bool> eligible,
+        internal static IDisposable Attach(Control canvas, Keys key, Func<Keys, bool> eligible,
             Action<Keys, bool> dispatch, Action reset)
         {
             if (Environment.OSVersion.Platform != PlatformID.Win32NT) return null;
@@ -38,7 +39,7 @@ namespace HopperGroup
                 hook = new CanvasShortcutHook(canvas);
                 Hooks.Add(canvas, hook);
             }
-            var registration = new Registration(hook, eligible, dispatch, reset);
+            var registration = new Registration(hook, key, eligible, dispatch, reset);
             hook._registrations.Add(registration);
             return registration;
         }
@@ -124,16 +125,16 @@ namespace HopperGroup
                 && Control.MouseButtons == MouseButtons.None;
         }
 
+        private bool ObservedKeyInScope(int message) =>
+            (message == KeyDown || message == KeyUp) && HasCanvasFocus();
+
         protected override void WndProc(ref Message message)
         {
             if (message.Msg == KeyObserved)
             {
                 // Other Hopper plugins can subclass this HWND too. Observe keys
                 // through every subclass before one plugin consumes the original.
-                // Thus D-G-D and G-D-G can never count as double taps.
-                var key = (Keys)message.WParam.ToInt32();
-                if (key != Keys.G || (message.LParam.ToInt32() != KeyDown && message.LParam.ToInt32() != KeyUp)
-                    || !HasCanvasFocus() || !_registrations.Any(item => item.Eligible(key))) Reset();
+                ObserveKey((Keys)message.WParam.ToInt32(), message.LParam.ToInt32());
                 base.WndProc(ref message);
                 return;
             }
@@ -142,9 +143,7 @@ namespace HopperGroup
             {
                 SendMessage(Handle, KeyObserved, message.WParam, new IntPtr(message.Msg));
                 var key = (Keys)message.WParam.ToInt32();
-                var scope = message.Msg == KeyDown && HasCanvasFocus();
-                var owner = scope
-                    ? _registrations.FirstOrDefault(registration => registration.Eligible(key)) : null;
+                var owner = message.Msg == KeyDown && HasCanvasFocus() ? FindOwner(key) : null;
                 if (owner == null)
                 {
                     Reset();
@@ -155,11 +154,11 @@ namespace HopperGroup
                     // neither arm duplicate operations nor keep a stale first tap.
                     foreach (var registration in _registrations.ToArray())
                         if (registration != owner) registration.Reset();
-                    if (key == Keys.G)
+                    // WM_CHAR can arrive after a different queued keydown or
+                    // keyup. Match physical scan codes instead of the literal
+                    // letter so alternate keyboard layouts are covered too.
+                    if (key == owner.Key)
                     {
-                        // WM_CHAR can arrive after a different queued keydown or
-                        // keyup. Match physical scan codes instead of the literal
-                        // letter so alternate keyboard layouts are covered too.
                         var scan = (int)((message.LParam.ToInt64() >> 16) & 0xff);
                         var count = Math.Max(1, (int)(message.LParam.ToInt64() & 0xffff));
                         _pendingCharacters.TryGetValue(scan, out var pending);
@@ -182,7 +181,7 @@ namespace HopperGroup
             {
                 SendMessage(Handle, KeyObserved, message.WParam, new IntPtr(message.Msg));
                 var key = (Keys)message.WParam.ToInt32();
-                if (key != Keys.G) Reset();
+                ResetForKeyUp(key);
                 if (_pressedOwner != null && key == _pressedKey)
                 {
                     var owner = _pressedOwner;
@@ -210,14 +209,16 @@ namespace HopperGroup
         private sealed class Registration : IDisposable
         {
             internal CanvasShortcutHook Hook;
+            internal readonly Keys Key;
             internal readonly Func<Keys, bool> Eligible;
             internal readonly Action<Keys, bool> Dispatch;
             internal readonly Action Reset;
 
-            internal Registration(CanvasShortcutHook hook, Func<Keys, bool> eligible,
+            internal Registration(CanvasShortcutHook hook, Keys key, Func<Keys, bool> eligible,
                 Action<Keys, bool> dispatch, Action reset)
             {
                 Hook = hook;
+                Key = key;
                 Eligible = eligible;
                 Dispatch = dispatch;
                 Reset = reset;
