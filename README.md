@@ -7,7 +7,7 @@ aectooling by tomoS
 ## Features
 
 - Adds moved or newly placed objects to the innermost Grasshopper group whose visual boundary contains the object center.
-- An object placed from canvas search, the component ribbon, or a file drop joins its group immediately, in the same Undo step as the placement. Pasted objects and inserted clusters join when they are next moved, or on Refresh.
+- An object placed from canvas search, the component ribbon, or an image or file dropped as an Image Sampler or Read File component joins its group immediately, in the same Undo step as the placement. Pasted objects, inserted clusters and inserted definitions join when they are next moved, or on Refresh.
 - Removes objects from a group only after the object center leaves that group beyond the configured exit buffer.
 - Retains the current group inside its exit zone, even over smaller overlapping groups. Entering a nested child of the current group still transfers membership; after exit, the innermost eligible group wins.
 - A member shaken out of a nested child but still inside its parent moves into the innermost eligible group still around it instead of dropping out of the hierarchy. A `[lock]` child, or another child that still holds the member, keeps it there instead.

@@ -133,6 +133,53 @@ internal static class EscapeTests
             m.RefreshAllObjects();
             Assert(!g.ObjectIDs.Contains(placed.InstanceGuid), "Refresh kept a placed component that left the group");
         });
+        check("A placement lays out a script-moved member before reconciling it", () =>
+        {
+            var (d, c, m, g, a, b, o) = Setup();
+            // The script moves the pivot and only expires the layout; bounds update on the next layout.
+            a.Attributes.Pivot = new PointF(a.Attributes.Pivot.X + 500, a.Attributes.Pivot.Y);
+            a.Attributes.Layout = () => a.Attributes.Bounds = new RectangleF(500, 0, 10, 10);
+            d.AddWithUndo(Component(3000));
+            Assert(!g.ObjectIDs.Contains(a.InstanceGuid), "placement reconciled the moved member at its stale bounds");
+        });
+        check("A nested group notification does not cancel a pending placement", () =>
+        {
+            var (d, c, m, g, a, b, o) = Setup();
+            var placed = new Obj(30);
+            var nestedAdded = false;
+            d.ObjectsAdded += (sender, e) =>
+            {
+                if (nestedAdded || !e.Objects.Contains(placed)) return;
+                nestedAdded = true;
+                d.Add(new GH_Group(d));
+            };
+            var record = d.AddWithUndo(placed);
+            Assert(nestedAdded && g.ObjectIDs.Contains(placed.InstanceGuid) && record.Actions.Count == 2,
+                "a re-entrant group addition cancelled the placement");
+        });
+        check("An unrelated drag reconciles a script-moved child like Refresh", () =>
+        {
+            bool Released(bool refresh)
+            {
+                var (d, c) = Empty();
+                var member = new Obj(60);
+                var child = AddGroup(d, member);
+                var sibling = new Obj(65);
+                var parent = AddGroup(d, child, sibling);
+                var unrelated = new Obj(3000);
+                d.Add(unrelated);
+                var m = Start(d);
+                d.Selection.Add(sibling);
+                Drag(c, sibling, 55);
+                d.Selection.Clear();
+                member.Move(120);
+                if (refresh) m.RefreshAllObjects();
+                else { d.Selection.Add(unrelated); Drag(c, unrelated, 5); }
+                return !parent.ObjectIDs.Contains(child.InstanceGuid);
+            }
+            Assert(Released(refresh: false) == Released(refresh: true),
+                "an unrelated drag and Refresh disagreed about a script-moved child");
+        });
         check("A placement reconciles pending external moves", () =>
         {
             var (d, c, m, g, a, b, o) = Setup();
@@ -259,9 +306,9 @@ internal static class EscapeTests
 
             Assert(target.ObjectIDs.Contains(child.InstanceGuid), "an equal-sized enclosing destination rejected the child");
         });
-        check("A child clears the same parent buffer in one pull or six short pulls", () =>
+        check("A child clears the same parent buffer in one pull or many short pulls", () =>
         {
-            foreach (var steps in new[] { 1, 6 })
+            foreach (var steps in new[] { 1, 6, 12 })
             {
                 var (d, c) = Empty();
                 var member = new Obj(60);
