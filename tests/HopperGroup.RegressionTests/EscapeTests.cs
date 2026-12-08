@@ -324,6 +324,46 @@ internal static class EscapeTests
                     $"the child still belonged to its parent after {steps} drag(s) to x=180");
             }
         });
+        check("A child outside its parent's shrunken outline can transfer", () =>
+        {
+            var (d, c) = Empty();
+            var member = new Obj(20);
+            var child = AddGroup(d, member);
+            var edge = new Obj(220);
+            var parent = AddGroup(d, new Obj(0), child, edge);
+            var destination = AddGroup(d, new Obj(140), new Obj(200));
+            Start(d);
+            d.Selection.Add(edge);
+            Drag(c, edge, -175);
+            Assert(parent.ObjectIDs.Contains(edge.InstanceGuid), "the inward drag removed the edge member");
+
+            d.Selection.Clear();
+            d.Selection.Add(child);
+            Drag(c, member, 140);
+            Assert(destination.ObjectIDs.Contains(child.InstanceGuid) && !parent.ObjectIDs.Contains(child.InstanceGuid),
+                "the parent's stale exit reference kept a child that left its visible outline");
+        });
+        check("A child inside its parent's grown outline stays protected", () =>
+        {
+            var (d, c) = Empty();
+            var member = new Obj(20);
+            var child = AddGroup(d, member);
+            var siblingMember = new Obj(60);
+            var sibling = AddGroup(d, siblingMember);
+            var parent = AddGroup(d, new Obj(0), child, sibling);
+            Start(d);
+            d.Selection.Add(sibling);
+            Drag(c, siblingMember, 45);
+            Assert(parent.ObjectIDs.Contains(sibling.InstanceGuid), "the outward sibling drag left the parent");
+
+            var unrelated = AddGroup(d, new Obj(95, -20), new Obj(125, 10));
+            d.Selection.Clear();
+            d.Selection.Add(child);
+            // The child's right edge (131) stays inside the nested sibling's outline (135).
+            Drag(c, member, 91);
+            Assert(parent.ObjectIDs.Contains(child.InstanceGuid) && !unrelated.ObjectIDs.Contains(child.InstanceGuid),
+                "an unrelated overlap took a child still inside its parent's outline");
+        });
         check("An unrelated overlapping group cannot steal a child within its parent", () =>
         {
             var (d, c) = Empty();

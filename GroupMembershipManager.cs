@@ -1376,16 +1376,17 @@ namespace HopperGroup
                 var currentParents = _groups.Where(parent => parent.Group.ObjectIDs.Contains(child.Id)).ToList();
                 var hasCarriedParent = currentParents.Any(parent => childContext.IsCarriedGroup(parent.Id));
 
-                // A current parent is judged by its durable exit reference, so repeated
-                // small drags cannot stretch it along with the child.
                 RectangleF ParentBounds(GroupRegion parent) =>
-                    currentParents.Contains(parent) && exitReferences.TryGetValue(parent.Id, out var reference) ? reference
-                    : boundsBeforeMove != null && boundsBeforeMove.TryGetValue(parent.Id, out var previous) ? previous
-                    : parent.Bounds;
-                // A parent that still encloses the child keeps it from unrelated overlaps;
-                // once outside the outline, any enclosing group may take it.
+                    boundsBeforeMove != null && boundsBeforeMove.TryGetValue(parent.Id, out var previous)
+                        ? previous : parent.Bounds;
+                // The durable exit reference does not stretch with repeated small drags.
+                bool WithinExit(GroupRegion parent) => GroupPlacementGeometry.ExitBounds(
+                    exitReferences.TryGetValue(parent.Id, out var reference) ? reference : ParentBounds(parent),
+                    footprint, _exitScale).IntersectsWith(footprint);
+                // A parent still around the child keeps it from unrelated overlaps; once it
+                // leaves the outline or the exit zone, any enclosing group may take it.
                 var enclosingParents = currentParents.Where(parent => !childContext.IsCarriedGroup(parent.Id)
-                    && GroupPlacementGeometry.ContainsRectangle(ParentBounds(parent), footprint)).ToList();
+                    && GroupPlacementGeometry.ContainsRectangle(ParentBounds(parent), footprint) && WithinExit(parent)).ToList();
                 // Internal subtree links travel together. Only roots acquire a new
                 // destination, and an existing descendant can never become a parent.
                 var target = hasCarriedParent ? null : FindInnermostGroup(_groups.Where(parent => parent.Id != child.Id
@@ -1393,6 +1394,7 @@ namespace HopperGroup
                         && !childContext.IsCarriedGroup(parent.Id)
                         && GroupPlacementGeometry.ContainsRectangle(ParentBounds(parent), footprint)
                         && !GroupContainsDescendant(child.Group, parent.Id, objectsById)
+                        && (!currentParents.Contains(parent) || enclosingParents.Contains(parent))
                         && enclosingParents.All(current => current.Id == parent.Id
                             || GroupContainsDescendant(current.Group, parent.Id, objectsById)))
                     .Select(parent => new GroupRegion(parent.Group, ParentBounds(parent))), objectsById);
@@ -1400,7 +1402,7 @@ namespace HopperGroup
                 foreach (var parent in currentParents)
                 {
                     if (IsAutoLocked(parent.Group) || childContext.IsCarriedGroup(parent.Id) || parent.Id == target?.Id
-                        || (GroupPlacementGeometry.ExitBounds(ParentBounds(parent), footprint, _exitScale).IntersectsWith(footprint)
+                        || (WithinExit(parent)
                             && (target == null || GroupContainsDescendant(target.Group, parent.Id, objectsById))))
                     {
                         retained = true;
