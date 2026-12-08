@@ -129,7 +129,9 @@ namespace Grasshopper.Kernel
     {
         private RectangleF bounds;
         public Func<RectangleF> Compute;
+        public Action Layout;
         public PointF Pivot { get; set; }
+        public void PerformLayout() => Layout?.Invoke();
         public RectangleF Bounds
         {
             get => Compute == null ? bounds : Compute();
@@ -262,6 +264,17 @@ namespace Grasshopper.Kernel
             if (obj is GH_Component component) component.AddedToDocument(this);
             ObjectsAdded?.Invoke(this, new GH_DocObjectEventArgs { Objects = new() { obj } });
         }
+        // GH_Canvas.InstantiateNewObject: add the object, then record a single "Add <Name>" action.
+        public Grasshopper.Kernel.Undo.GH_UndoRecord AddWithUndo(IGH_DocumentObject obj)
+        {
+            Add(obj);
+            var record = new Grasshopper.Kernel.Undo.GH_UndoRecord { Name = "Add " + obj.Name };
+            record.AddAction(new Grasshopper.Kernel.Undo.Actions.GH_AddObjectAction(obj));
+            UndoServer.UndoRecords.Insert(0, record);
+            UndoServer.UndoNames.Insert(0, record.Name);
+            UndoStateChanged?.Invoke(this, new GH_DocUndoEventArgs { Operation = GH_UndoOperation.RecordAdded, Record = record });
+            return record;
+        }
         // Raise ObjectsAdded without touching Objects, as a host that already holds
         // (or never held) the announced instances would.
         public void Announce(params IGH_DocumentObject[] objects) =>
@@ -314,6 +327,7 @@ namespace Grasshopper.Kernel.Undo
     public class GH_UndoRecord
     {
         public Guid Guid { get; } = Guid.NewGuid();
+        public string Name;
         public List<IGH_UndoAction> Actions = new();
         public void AddAction(IGH_UndoAction action) => Actions.Add(action);
         public void Undo(GH_Document document)
@@ -328,6 +342,13 @@ namespace Grasshopper.Kernel.Undo
 }
 namespace Grasshopper.Kernel.Undo.Actions
 {
+    public class GH_AddObjectAction : IGH_UndoAction
+    {
+        private readonly IGH_DocumentObject obj;
+        public GH_AddObjectAction(IGH_DocumentObject obj) { this.obj = obj; }
+        public void Undo(GH_Document document) => document.Delete(obj);
+        public void Redo(GH_Document document) => document.Add(obj);
+    }
     public class GH_RemoveObjectAction : IGH_UndoAction
     {
         private readonly IGH_DocumentObject obj;
@@ -361,25 +382,54 @@ namespace Grasshopper.Kernel.Special
         public GH_Scribble(float x = 0, float y = 0) : base(x, y) { }
     }
 
+    public enum GH_GroupBorder { Box, Blob }
+
     public class GH_Group : Obj
     {
+        private readonly GH_Document document;
+        private RectangleF? cachedBounds;
         public List<Guid> ObjectIDs = new();
+        public GH_GroupBorder Border = GH_GroupBorder.Box;
+        // Stand-in for a Blob outline bulging past its content boxes.
+        public (float Left, float Top, float Right, float Bottom) BlobPadding;
+        // Keep the outline until ExpireCaches, as Grasshopper does between renders.
+        public bool CacheBounds;
         public GH_Group(GH_Document d)
         {
+            document = d;
             Attributes.Compute = () =>
             {
-                var members = d.Objects.Where(o => ObjectIDs.Contains(o.InstanceGuid)
-                    && o.Attributes.Bounds.Width > 0 && o.Attributes.Bounds.Height > 0).ToList();
-                if (members.Count == 0) return RectangleF.Empty;
-                var b = members[0].Attributes.Bounds;
-                foreach (var m in members.Skip(1)) b = RectangleF.Union(b, m.Attributes.Bounds);
-                b.Inflate(10, 10);
-                return b;
+                if (CacheBounds && cachedBounds.HasValue) return cachedBounds.Value;
+                var boxes = ContentBoxes();
+                if (boxes.Count == 0) return RectangleF.Empty;
+                var b = boxes.Aggregate(RectangleF.Union);
+                var outline = Border == GH_GroupBorder.Blob
+                    ? RectangleF.FromLTRB(b.Left - BlobPadding.Left, b.Top - BlobPadding.Top,
+                        b.Right + BlobPadding.Right, b.Bottom + BlobPadding.Bottom)
+                    : RectangleF.Inflate(b, 10, 10);
+                if (CacheBounds) cachedBounds = outline;
+                return outline;
             };
+        }
+        // Mirrors GH_Group.ContentBoxes: a Blob child contributes its own boxes, grown 10 per level.
+        public List<RectangleF> ContentBoxes() => ContentBoxes(0).ToList();
+        private IEnumerable<RectangleF> ContentBoxes(int inflate)
+        {
+            foreach (var member in document.Objects.Where(obj => ObjectIDs.Contains(obj.InstanceGuid)))
+            {
+                if (member is GH_Group { Border: GH_GroupBorder.Blob } child)
+                {
+                    foreach (var box in child.ContentBoxes(inflate + 10)) yield return box;
+                }
+                else if (member.Attributes.Bounds.Width > 0 && member.Attributes.Bounds.Height > 0)
+                {
+                    yield return RectangleF.Inflate(member.Attributes.Bounds, inflate, inflate);
+                }
+            }
         }
         public void CreateAttributes() { }
         public int CacheExpirations;
-        public void ExpireCaches() { CacheExpirations++; }
+        public void ExpireCaches() { CacheExpirations++; cachedBounds = null; }
         public void AddObject(Guid id)
         {
             if (!ObjectIDs.Contains(id)) ObjectIDs.Add(id);
