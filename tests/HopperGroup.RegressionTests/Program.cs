@@ -72,6 +72,7 @@ class Program
     {
         PolicyTests.Run(Check);
         RobustnessTests.Run(Check);
+        EscapeTests.Run(Check);
         Check("Component icon is null when the embedded resource is missing", () =>
         {
             // This suite does not embed icon.png; the Windows input suite covers the bitmap itself.
