@@ -38,7 +38,7 @@ namespace HopperGroup
         {
             pManager.AddBooleanParameter("Enabled", "Enabled", "Enable automatic group membership updates.", GH_ParamAccess.item, true);
             pManager.AddNumberParameter("Exit Scale", "Exit", "Scales the exit buffer: 1.5 times object size, clamped to 40–120 canvas units before scaling. Zero means no buffer. Clamped to 0–1000; an invalid number uses 1.", GH_ParamAccess.item, _exitScale);
-            pManager.AddBooleanParameter("Refresh", "Refresh", "Re-apply membership from the layout, overwriting manual membership edits. Skips [lock] groups. Ctrl+Z undoes.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Refresh", "Refresh", "Process pending moves, unplaced objects and manual membership edits. Keeps settled placements and skips [lock] groups. Ctrl+Z undoes changes.", GH_ParamAccess.item, false);
             pManager.AddBooleanParameter("Debug", "Debug", "Enable debug logging.", GH_ParamAccess.item, false);
         }
 

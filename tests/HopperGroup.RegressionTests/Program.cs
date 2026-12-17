@@ -428,13 +428,14 @@ class Program
             Assert(!g.ObjectIDs.Contains(child.InstanceGuid) && child.ObjectIDs.Contains(a.InstanceGuid),
                 "zero Exit Scale retained the parent or emptied the child's group");
         });
-        Check("An unselected lone member does not implicitly carry its group", () =>
+        Check("A lone member keeps its group even when selection is lost before mouse-up", () =>
         {
             var (d, c, m, g, a, b, o) = Setup();
             var child = AddGroup(d, o);
-            c.Down(); o.Move(500); c.Up();
-            Assert(!child.ObjectIDs.Contains(o.InstanceGuid),
-                "an unselected member was mistaken for a selected majority");
+            d.Selection.Add(o);
+            c.Down(); o.Move(500); d.Selection.Clear(); c.Up();
+            Assert(child.ObjectIDs.Contains(o.InstanceGuid) && m.LastChangeCount == 0,
+                "losing selection emptied the group");
         });
         foreach (var (label, scale) in new[] { ("NaN", double.NaN), ("positive infinity", double.PositiveInfinity),
             ("negative infinity", double.NegativeInfinity), ("negative", -3.0), ("float.MaxValue", (double)float.MaxValue),
@@ -743,7 +744,8 @@ class Program
             a.Move(500);
             b.Move(800);
             c.Up();
-            Assert(g.ObjectIDs.Count == 0, "incoherent component motion carried the group");
+            Assert(g.ObjectIDs.SequenceEqual(new[] { a.InstanceGuid }) && m.LastChangeCount == 1,
+                "a split move should keep only the least displaced member");
         });
         Check("Unselected object dragged into group is added", () =>
         {
@@ -795,13 +797,14 @@ class Program
             m.RefreshAllObjects();
             Assert(g.ObjectIDs.Count == 2, "intervening drag destroyed translated group");
         });
-        Check("Members with different external displacements leave separately", () =>
+        Check("Different external displacements release members down to the last visible one", () =>
         {
             var (d, c, m, g, a, b, o) = Setup();
-            a.Move(500);
-            b.Move(800);
+            a.Move(800);
+            b.Move(500);
             m.RefreshAllObjects();
-            Assert(g.ObjectIDs.Count == 0, "incoherent motion treated as a carried group");
+            Assert(g.ObjectIDs.SequenceEqual(new[] { b.InstanceGuid }) && m.LastChangeCount == 1,
+                "a split external move emptied the group or kept the wrong member");
         });
         Check("External move followed by dragging the same member uses old boundary", () =>
         {
@@ -863,7 +866,7 @@ class Program
             Assert(child.ObjectIDs.Contains(a.InstanceGuid) && g.ObjectIDs.Contains(child.InstanceGuid)
              && g.ObjectIDs.Contains(b.InstanceGuid), "nested subtree changed membership");
         });
-        Check("Dragging members without selecting their group still releases them", () =>
+        Check("A coherent drag without selection preserves the group despite pending external movement", () =>
         {
             var (d, c, m, g, a, b, o) = Setup();
             o.Move(100);
@@ -871,7 +874,8 @@ class Program
             a.Move(500);
             b.Move(500);
             c.Up();
-            Assert(g.ObjectIDs.Count == 0, "unrelated external movement changed native drag semantics");
+            Assert(g.ObjectIDs.Count == 2 && m.LastChangeCount == 0,
+                "unrelated external movement changed native drag semantics");
         });
         Check("Native carried group stays intact while another external move is reconciled", () =>
         {

@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../GroupMembershipManager.cs" Link="GroupMembershipManager.cs" />
+    <Compile Include="../../GroupMembershipManager.Transfers.cs" Link="GroupMembershipManager.Transfers.cs" />
     <Compile Include="../../GroupPlacementGeometry.cs" Link="GroupPlacementGeometry.cs" />
     <Compile Include="../../HopperGroupComponent.cs" Link="HopperGroupComponent.cs" />
     <Compile Include="../../DocumentSessionRegistry.cs" Link="DocumentSessionRegistry.cs" />

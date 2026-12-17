@@ -8,10 +8,9 @@ aectooling by tomoS
 
 - Adds moved or newly placed objects to the innermost Grasshopper group whose visual boundary contains the object center.
 - An object placed from canvas search, the component ribbon, or an image or file dropped as an Image Sampler or Read File component joins its group immediately, in the same Undo step as the placement. Pasted objects, inserted clusters and inserted definitions join when they are next moved, or on Refresh.
-- Removes objects from a group only after the object center leaves that group beyond the configured exit buffer.
-- Retains the current group inside its exit zone, even over smaller overlapping groups. Entering a nested child of the current group still transfers membership; after exit, the innermost eligible group wins.
-- A member shaken out of a nested child but still inside its parent moves into the innermost eligible group still around it instead of dropping out of the hierarchy. A `[lock]` child, or another child that still holds the member, keeps it there instead.
-- Keeps a carried group's members together and preserves nested groups while their individual members change.
+- Protects components and groups from unrelated overlaps until they clear the exit buffer. They can still enter a nested child or move to a sibling after leaving the source outline.
+- Prefers the nearest enclosing ancestor and its descendants when a member leaves a nested group. A locked or moving group that still holds the member prevents duplicate placement.
+- Keeps every group in a chain together when all its contents move together, whether you drag a title or the components. Automatic transfers keep at least one visible member in each previously visible group.
 - Keeps surviving contents in the parent group when a nested group is deleted or ungrouped.
 - Adds a dragged group to another group when its whole bounding box fits inside the destination, measuring Blob groups by their contents as Grasshopper does.
 - With the canvas focused, select exactly one group plus one or more non-group objects and tap `G` twice to add those objects to that group immediately, in one Undo step. Existing members are skipped; a selection already in the group reports `Already in 'Name'`. This explicit command also works with `[lock]` groups.
@@ -44,7 +43,7 @@ The component is available under `Params > Util > Hopper Group`.
 
 - `Enabled`: turns the automation on or off. Default: `true`. Grasshopper's own Disable command also stops the automation.
 - `Exit Scale`: multiplier for the removal buffer. On each axis the buffer is `min(max(1.5 × object size, 40), 120) × Exit Scale` canvas units. The 40–120 clamp applies before scaling. Increase it for a less sensitive exit; set it to `0` for no buffer. Values are clamped to 0–1000, and an invalid number (NaN) uses the default `1`. During a member drag, the exit reference for each non-carried group starts with its settled outline and extends to cover its current stationary members with Grasshopper's Box padding.
-- `Refresh`: toggle to re-apply membership from the layout, overwriting manual membership edits. Skips `[lock]` groups. `Ctrl+Z` undoes the changes.
+- `Refresh`: toggle to process pending moves, unplaced objects and manual membership edits. Repeating Refresh on an unchanged layout preserves accepted placements. Skips `[lock]` groups. `Ctrl+Z` undoes changes.
 - `Debug`: writes debug messages to Rhino command history and the `Log` output.
 
 ### Outputs
@@ -131,11 +130,19 @@ Close Rhino before rebuilding if the plugin is loaded. Public Yak package versio
 
 ## Development Notes
 
-Ordinary object membership is tested using each object's canvas-space center point. A dragged group uses its full bounding box: it joins the innermost destination that fully encloses it. Moving into an inner or sibling destination transfers the direct parent link while preserving the dragged group's descendants. Otherwise, it leaves its current parent when its box clears the buffered parent boundary. Each object uses its own bounding box for the exit buffer, including when multiple objects are moved together. The minimum exit buffer gives small objects room near the edge. Clicking without moving objects does not change membership. Existing nested group links remain intact when only an individual member changes.
+An ordinary component enters by its canvas-space center. A group enters only when its whole footprint fits, and stays protected from unrelated groups until its footprint clears the buffered boundary. Each object uses its own size for the exit buffer. The buffer is limited by both the stored reference and the outline at the start of the move.
+
+Inside the source outline, a member can transfer into an explicit descendant. Outside the outline, it can also transfer to another branch under a common ancestor while still inside the buffer. The nearest enclosing ancestor and its descendants take precedence over unrelated overlaps. When several destinations qualify, a nested child wins over its parent. Smaller areas and then stable group IDs break remaining ties.
+
+The manager plans each gesture from one layout and records all affected groups before editing membership. A group cannot grow around a second object and capture it in the same drop. If a keyboard or script move precedes a drag, the drag uses the updated parent links and outlines even without an intervening Refresh. Each stationary nested group contributes its own padding to the exit boundary.
+
+Refresh handles pending moves and unplaced objects, preserves previously accepted drops, and updates the reference outline. An explicit membership edit can make a newly expanded child eligible for stationary members of its parent. An ungrouped object can enter a group created, unlocked or manually edited since its last placement, even if other objects moved before Refresh. Undoing a deletion restores the object's previous placement, including a drop outside all groups.
 
 Deleting or ungrouping a nested group promotes its surviving direct contents to its parent groups. Surviving nested groups keep their descendants. If several nested groups are deleted together, their contents pass through to the nearest surviving parents; deleted components are skipped. Native Ungroup/Delete and the membership transfer share one Undo step.
 
-On a canvas drag, a group stays intact when the group itself is selected and all its members move, or when a strict majority of its components are selected and move by the same offset. This also covers dragging a selection from a component without selecting the group. A group's only component is a majority: dragging that selected component carries its group, including when it is the last remaining member. Moving into another group nests the carried group only when its full footprint fits. While it is still inside its parent's outline, only the parent or one of its nested groups can receive it, so an unrelated overlapping group cannot take it. Moving out of a parent releases the parent link after the exit buffer while keeping the component's own group and nested descendants intact. Moving one component out of a two-component group still removes that component. To remove the only component from its own group, use Grasshopper's manual group membership commands.
+Dragging a group title or moving all its components together carries the group and every enclosing group whose contents moved together. The first ancestor with stationary contents stays in place. In a group containing only components, a selected majority moving together also keeps the group intact. Moving one component out of a two-component group still removes it.
+
+If a split move would remove every visible member with no replacement, the least displaced member stays. Ties follow the group's original membership order. Empty nested groups and missing objects cannot serve as the last visible member. To intentionally remove the final member or dissolve a group, use Grasshopper's manual membership commands or Ungroup.
 
 Component movement is tracked using pivots, so resizing labels or other layout changes do not count as component drags. Scribbles retain center-based movement tracking because their corner pivots change when rotating in place. Matching movement offsets allow one canvas unit of layout rounding. When the group itself is selected, this also preserves members whose movement rounds to zero during a small group drag. Empty nested groups and members without usable canvas bounds do not prevent the tracked members from carrying their group. Containment and exit distances still use the visible bounds and object centers described above.
 
@@ -157,7 +164,7 @@ Run the isolated membership regression checks with the .NET 10 SDK:
 dotnet run --project tests/HopperGroup.RegressionTests -c Release
 ```
 
-These checks compile the production manager against a simulated canvas, group geometry, undo-record server, and completed undo/redo notifications. Group deletion checks replay simulated removal and membership actions in host order; other undo/redo scenarios restore positions and memberships explicitly before raising the host event. Live Grasshopper canvas interaction and undo/redo restoration still require host verification.
+These checks compile the production manager against a simulated canvas, group geometry, undo-record server, and completed undo/redo notifications. They exercise entry and exit at depths 1 through 10, title and component drags, shared and locked parents, simultaneous drops, Refresh and external moves. The tests replay membership actions or explicitly restore positions and links before raising host undo/redo events. Live Grasshopper canvas interaction and undo/redo restoration still require host verification.
 
 On Windows, GG intercepts keys on the focused Grasshopper canvas before the editor can forward them to Rhino. It consumes both taps and their translated characters, requires physical releases between taps, and leaves text fields, modified keys, native canvas interactions, and reserved navigation/menu bindings available to the host. Multiple enabled HopperGroup components share one shortcut owner. Document changes, focus changes, other keys, mouse clicks, and wheel events reset incomplete gestures. Non-Windows builds retain the managed canvas key callbacks.
 
