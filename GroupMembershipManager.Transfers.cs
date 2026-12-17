@@ -16,6 +16,7 @@ namespace HopperGroup
             private readonly Dictionary<Guid, IGH_DocumentObject> _objects;
             private readonly Dictionary<Guid, GroupRegion> _before;
             private readonly Dictionary<Guid, GroupRegion> _live;
+            private Dictionary<Guid, GroupRegion> _landing;
             private readonly Dictionary<Guid, RectangleF> _exits;
             private readonly float _scale;
             private readonly SelectionContext _carried;
@@ -39,6 +40,7 @@ namespace HopperGroup
                 _live = live.ToDictionary(g => g.Id);
                 _before = _live.Values.ToDictionary(g => g.Id, g =>
                     before.TryGetValue(g.Id, out var old) && ReferenceEquals(g.Group, old.Group) ? old : g);
+                _landing = _before;
                 _parents = _before.Values.SelectMany(g => g.Group.ObjectIDs, (group, member) => new { group, member })
                     .ToLookup(link => link.member, link => link.group);
                 _exits = new Dictionary<Guid, RectangleF>(exits);
@@ -49,18 +51,74 @@ namespace HopperGroup
                 // Extend the durable reference only with stationary leaves. Neither
                 // a pending script move nor a dragged descendant may extend its own exit.
                 if (moved.Count == 0) return;
-                foreach (var group in _before.Values)
+                var affected = new HashSet<Guid>(moved.SelectMany(id => Ancestors(id)));
+                var stationary = RemainingBounds(affected, (_, id) => moved.Contains(id), null);
+                foreach (var id in affected)
                 {
-                    if (destinations.IsCarriedGroup(group.Id)) continue;
-                    var leaves = new HashSet<Guid>();
-                    CollectLeafMembers(group.Group, objects, new HashSet<Guid>(), leaves);
-                    if (!leaves.Overlaps(moved)) continue;
-                    leaves.ExceptWith(moved);
-                    if (leaves.Count == 0) continue;
-                    var stationary = leaves.Select(id => objects[id].Attributes.Bounds).Aggregate(RectangleF.Union);
-                    stationary.Inflate(GroupBoxPadding, GroupBoxPadding);
-                    _exits[group.Id] = RectangleF.Union(Reference(group), stationary);
+                    if (!carried.IsCarriedGroup(id) && !stationary[id].IsEmpty)
+                        _exits[id] = RectangleF.Union(Reference(_before[id]), stationary[id]);
                 }
+            }
+
+            // Rebuild only affected branches. Each Box contributes padding at its
+            // own level. Keep the host outline for an untouched child, including
+            // the smaller content footprint that a Blob contributes to its parent.
+            private Dictionary<Guid, RectangleF> RemainingBounds(HashSet<Guid> affected,
+                Func<GH_Group, Guid, bool> exclude, MovementSnapshot snapshot)
+            {
+                var result = new Dictionary<Guid, RectangleF>();
+                RectangleF Measure(Guid id)
+                {
+                    if (result.TryGetValue(id, out var cached)) return cached;
+                    result[id] = RectangleF.Empty; // guard against malformed cycles
+                    var group = _live[id].Group;
+                    var bounds = RectangleF.Empty;
+                    foreach (var member in group.ObjectIDs)
+                    {
+                        if (exclude(group, member) || !_objects.TryGetValue(member, out var obj)) continue;
+                        RectangleF box;
+                        if (obj is GH_Group)
+                        {
+                            if (!_live.TryGetValue(member, out var child)) continue;
+                            if (affected.Contains(member)) box = Measure(member);
+                            else box = snapshot?.Footprint(child) ?? NestedFootprint(child);
+                        }
+                        else
+                        {
+                            if (!IsManagedObject(obj)) continue;
+                            box = obj.Attributes.Bounds;
+                            if (snapshot != null && snapshot.ObjectPositions.TryGetValue(member, out var start))
+                            {
+                                var end = GetMovementPosition(obj);
+                                box.Offset(start.X - end.X, start.Y - end.Y);
+                            }
+                        }
+                        if (!box.IsEmpty) bounds = bounds.IsEmpty ? box : RectangleF.Union(bounds, box);
+                    }
+                    if (!bounds.IsEmpty) bounds.Inflate(GroupBoxPadding, GroupBoxPadding);
+                    return result[id] = bounds;
+                }
+                foreach (var id in affected) Measure(id);
+                return result;
+            }
+
+            public void FreezeLandingRegions(MovementSnapshot snapshot)
+            {
+                var shrinking = new HashSet<Guid>();
+                foreach (var parent in _changes.Values.SelectMany(change => change.RemoveFrom))
+                {
+                    shrinking.Add(parent.InstanceGuid);
+                    shrinking.UnionWith(Ancestors(parent.InstanceGuid));
+                }
+                var remaining = RemainingBounds(shrinking, (parent, member) =>
+                    _changes.TryGetValue(member, out var change) && change.RemoveFrom.Contains(parent), snapshot);
+                _landing = _live.Values.ToDictionary(g => g.Id, g =>
+                {
+                    if (remaining.TryGetValue(g.Id, out var bounds)) return new GroupRegion(g.Group, bounds);
+                    if (snapshot != null && snapshot.GroupBounds.TryGetValue(g.Id, out bounds))
+                        return new GroupRegion(g.Group, bounds);
+                    return g;
+                });
             }
 
             private RectangleF Reference(GroupRegion group) =>
@@ -82,8 +140,10 @@ namespace HopperGroup
                 return _ancestors[id] = result;
             }
 
-            public void PlaceComponent(IGH_DocumentObject obj, SelectionContext motion, HashSet<Guid> editedGroups)
+            public void PlaceComponent(IGH_DocumentObject obj, SelectionContext motion, HashSet<Guid> editedGroups = null,
+                bool accepted = false)
             {
+                if (accepted && editedGroups?.Count == 0) return;
                 // Refresh may descend into a manually edited child. A stationary
                 // member cannot exit because of a stale baseline or a layout resize.
                 if (editedGroups != null && _parents.Contains(obj.InstanceGuid))
@@ -92,7 +152,7 @@ namespace HopperGroup
                     var parents = _parents[obj.InstanceGuid].ToList();
                     if (parents.Any(g => IsAutoLocked(g.Group) || motion.IsCarriedGroup(g.Id))) return;
                     var center = GroupPlacementGeometry.Center(obj.Attributes.Bounds);
-                    var child = FindInnermostGroup(_live.Values.Where(g => editedGroups.Contains(g.Id)
+                    var child = FindInnermostGroup(_landing.Values.Where(g => editedGroups.Contains(g.Id)
                         && !IsAutoLocked(g.Group) && g.Bounds.Contains(center)
                         && parents.All(parent => Ancestors(g.Id).Contains(parent.Id))), _objects);
                     if (child != null)
@@ -103,20 +163,27 @@ namespace HopperGroup
                     }
                     return;
                 }
-                Place(obj.InstanceGuid, obj.Attributes.Bounds, false, motion);
+                // A previously accepted outside drop may enter a new, unlocked or
+                // manually edited group, never an unchanged group elsewhere.
+                Place(obj.InstanceGuid, obj.Attributes.Bounds, false, motion, accepted ? editedGroups : null);
             }
 
-            public void PlaceGroups()
+            public void PlaceGroups(SelectionContext native, bool prior, MovementSnapshot snapshot = null)
             {
-                foreach (var group in _live.Values.Where(g => _carried.IsCarriedGroup(g.Id)))
+                foreach (var group in _live.Values)
                 {
-                    // A native drag can leave a parent that was translated before mouse-down.
-                    var motion = _destinations.IsCarriedGroup(group.Id) ? _destinations : _carried;
-                    Place(group.Id, NestedFootprint(group), true, motion);
+                    if (!_carried.IsCarriedGroup(group.Id)) continue;
+                    var earlierMove = !native.IsCarriedGroup(group.Id);
+                    if (earlierMove != prior) continue;
+                    // A native drag can stretch a previously translated group
+                    // around a departing member. Its earlier landing is already fixed.
+                    var box = snapshot?.Footprint(group) ?? NestedFootprint(group);
+                    Place(group.Id, box, true, prior ? _carried : native);
                 }
             }
 
-            private void Place(Guid id, RectangleF box, bool isGroup, SelectionContext motion)
+            private void Place(Guid id, RectangleF box, bool isGroup, SelectionContext motion,
+                HashSet<Guid> eligibleTargets = null)
             {
                 var center = GroupPlacementGeometry.Center(box);
                 bool Fits(RectangleF region) => isGroup
@@ -165,8 +232,14 @@ namespace HopperGroup
                         var moving = _destinations.IsCarriedGroup(group.Id);
                         // A prior script move and a native drag are separate gestures.
                         // Never let two roots of the same gesture target one another.
-                        var region = moving ? _live[group.Id] : group;
+                        var region = moving ? _live[group.Id] : _landing[group.Id];
                         if (!Fits(region.Bounds)) continue;
+                        // An ancestor may have stretched around this same item
+                        // over earlier short pulls. That extra space cannot make
+                        // it a destination or keep the item in its branch.
+                        if (current.Count > 0 && Ancestors(id).Contains(group.Id)
+                            && !Fits(Reference(group))) continue;
+                        if (eligibleTargets != null && !eligibleTargets.Contains(group.Id)) continue;
                         if (isGroup && (motion.IsCarriedGroup(group.Id)
                             || Ancestors(group.Id).Contains(id)
                             || Ancestors(group.Id).Any(motion.IsCarriedGroup))) continue;
@@ -179,9 +252,9 @@ namespace HopperGroup
                     {
                         // A buffered source can rule out adding to the ancestor
                         // itself, but that ancestor still defines the sibling branch.
-                        var scope = FindInnermostGroup(Ancestors(id).Select(key => _before[key])
-                            .Where(g => !current.Contains(g) && !IsAutoLocked(g.Group)
-                                && !motion.IsCarriedGroup(g.Id) && Fits(g.Bounds)), _objects);
+                        var scope = FindInnermostGroup(Ancestors(id).Select(key => _landing[key])
+                            .Where(g => !current.Contains(_before[g.Id]) && !IsAutoLocked(g.Group)
+                                && !motion.IsCarriedGroup(g.Id) && Fits(g.Bounds) && Fits(Reference(g))), _objects);
                         if (scope != null)
                             hits.RemoveAll(g => g.Id != scope.Id && !Ancestors(g.Id).Contains(scope.Id));
                     }

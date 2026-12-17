@@ -175,6 +175,94 @@ internal static partial class PolicyTests
             Assert(Holds(child, x) && Holds(outer, y) && !Holds(child, y) && f.Manager.LastChangeCount == 0,
                 "layout-only change counted as an exit or a transfer");
         });
+        foreach (var mode in new[] { "placement", "Refresh", "drag" })
+        {
+            check($"A prior inward nudge leaves no stale destination during {mode}", () =>
+            {
+                using var f = new Fixture();
+                var edge = new Obj(1000);
+                var group = f.Group(new Obj(0), edge);
+                var incoming = new Obj(mode == "drag" ? 1500 : 600);
+                if (mode != "placement") f.Document.Add(incoming);
+                f.Start();
+                edge.Move(-900);
+                if (mode == "placement") f.Document.AddWithUndo(incoming);
+                else if (mode == "drag") f.Drag(incoming, -900);
+                else f.Manager.RefreshAllObjects();
+                Assert(Holds(group, edge) && !Holds(group, incoming) && f.Manager.LastChangeCount == 0,
+                    "a prior keyboard move left a destination in empty space");
+            });
+        }
+        check("A departing member of a manually edited child cannot capture a stationary parent member", () =>
+        {
+            using var f = new Fixture();
+            var edge = new Obj(60); var stationary = new Obj(500); var extra = new Obj(30);
+            var child = f.Group(new Obj(0), edge);
+            var parent = f.Group(child, stationary);
+            f.Document.Add(extra);
+            f.Start();
+            child.AddObject(extra.InstanceGuid);
+            edge.Move(800);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(child, edge) && !Holds(child, stationary) && Holds(parent, stationary)
+                && Holds(child, extra) && f.Manager.LastChangeCount == 1,
+                "the departing member stretched the edited child around a stationary component");
+        });
+        foreach (var nested in new[] { false, true })
+        {
+            check($"A member can leave just after its group moves externally into another group (nested: {nested})", () =>
+            {
+                using var f = new Fixture();
+                var x = new Obj(0); var y = new Obj(60);
+                Obj leaving = nested ? f.Group(y) : y;
+                var group = f.Group(x, leaving);
+                var source = f.Group(new Obj(-100), group);
+                var target = f.Group(new Obj(400, -100), new Obj(700, 100));
+                f.Start();
+                x.Move(500); y.Move(500);
+                f.Document.Selection.Add(leaving);
+                f.Drag(y, 500);
+                Assert(Holds(target, group) && !Holds(source, group) && !Holds(group, leaving)
+                    && Holds(group, x) && (!nested || Holds((GH_Group)leaving, y)),
+                    "the later drag changed the earlier group landing");
+            });
+        }
+        check("An empty child does not veto a selected component majority", () =>
+        {
+            using var f = new Fixture();
+            var x = new Obj(0); var y = new Obj(60);
+            var source = f.Group(x, y, new Obj(100), f.Group());
+            f.Start();
+            f.Document.Selection.AddRange(new[] { x, y });
+            f.Canvas.Down(); x.Move(500); y.Move(500); f.Canvas.Up();
+            Assert(Holds(source, x) && Holds(source, y), "empty child changed the majority calculation");
+        });
+        check("Undoing an unrelated placement keeps pasted objects eligible for Refresh", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(60));
+            var pasted = new Obj(30);
+            f.Start();
+            f.Document.AddBatch(pasted, new Obj(1000));
+            var add = f.Document.AddWithUndo(new Obj(2000));
+            add.Undo(f.Document);
+            f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(group, pasted) && f.Manager.LastChangeCount == 1, "Undo swallowed a pending paste");
+        });
+        check("Unlocking a destination makes it eligible for a stationary outside object on Refresh", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(100));
+            group.NickName = "[lock]";
+            f.Start();
+            var incoming = new Obj(50);
+            f.Document.AddWithUndo(incoming);
+            Assert(!Holds(group, incoming), "locked group received a placement");
+            group.NickName = "Inputs";
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(group, incoming), "newly eligible group ignored the placement");
+        });
         check("Dragging one of two groups sharing a sole member leaves both visible", () =>
         {
             using var f = new Fixture();
@@ -193,6 +281,7 @@ internal static partial class PolicyTests
                 using var f = new Fixture();
                 var edge = new Obj(60); var incoming = new Obj(1000);
                 var source = f.Group(new Obj(0), edge);
+                if (reverse) f.Group();
                 f.Document.Add(incoming);
                 if (reverse) f.Document.Objects.Reverse();
                 f.Start();
@@ -202,6 +291,12 @@ internal static partial class PolicyTests
                 f.Manager.RefreshAllObjects();
                 Assert(!Holds(source, incoming) && f.Manager.LastChangeCount == 0,
                     "Refresh reinterpreted an already accepted outside drop");
+                var unrelated = f.Group(new Obj(2000));
+                f.Manager.RefreshAllObjects();
+                Assert(!Holds(source, incoming), "unrelated group creation changed an outside drop");
+                var extra = new Obj(2010); f.Document.Add(extra); unrelated.AddObject(extra.InstanceGuid);
+                f.Manager.RefreshAllObjects();
+                Assert(!Holds(source, incoming), "an unrelated membership edit changed an outside drop");
                 f.Drag(incoming, -5);
                 Assert(Holds(source, incoming), "a fresh drop ignored the new outline");
             });
@@ -250,6 +345,68 @@ internal static partial class PolicyTests
             Assert(Holds(sibling, x) && !Holds(cousin, x) && !Holds(source, x),
                 "a smaller cousin captured the drop while it still fit the closer ancestor");
         });
+        foreach (var group in new[] { false, true })
+        {
+            check($"An enlarged stationary child preserves its parent's full padding (group: {group})", () =>
+            {
+                using var f = new Fixture();
+                var x = new Obj(0); var y = new Obj(100);
+                Obj moving = group ? f.Group(x) : x;
+                var child = f.Group(y);
+                var parent = f.Group(moving, child);
+                var sibling = f.Group(new Obj(175, -50), new Obj(210, 50));
+                f.Group(parent, sibling);
+                f.Start();
+                f.Document.Selection.Add(child);
+                f.Drag(y, 65);
+                var frozen = parent.Attributes.Bounds;
+                f.Document.Selection.Clear();
+                f.Document.Selection.Add(moving);
+                f.Drag(x, group ? 175 : 183);
+                Assert(frozen.Contains(moving.Attributes.Bounds) && Holds(parent, moving) && !Holds(sibling, moving),
+                    "a sibling took a member that still fit the enlarged parent's outline");
+            });
+        }
+        foreach (var depth in new[] { 1, 5 })
+        foreach (var scale in new[] { 0, 1 })
+        {
+            check($"Stationary padding survives {depth} nested levels at Exit Scale {scale}", () =>
+            {
+                using var f = new Fixture();
+                var x = new Obj(0); var y = new Obj(100);
+                var child = f.Group(y);
+                for (var i = 1; i < depth; i++) child = f.Group(child);
+                var parent = f.Group(x, child);
+                var drop = depth == 5 ? 245 : scale == 0 ? 143 : 223;
+                var overlap = f.Group(new Obj(drop - 15, -50), new Obj(drop + 30, 50));
+                f.Start(scale);
+                f.Document.Selection.Add(child);
+                f.Drag(y, depth == 5 ? 85 : scale == 0 ? 25 : 65);
+                f.Document.Selection.Clear();
+                f.Document.Selection.Add(x);
+                f.Drag(x, drop);
+                Assert(Holds(parent, child) && Holds(parent, x) && !Holds(overlap, x),
+                    "a nested child's missing padding shortened the exit zone");
+            });
+        }
+        foreach (var commonParent in new[] { false, true })
+        foreach (var steps in new[] { 1, 3, 6, 12 })
+        {
+            check($"Ancestor cannot stretch to capture a departing component ({steps} pulls, related: {commonParent})", () =>
+            {
+                using var f = new Fixture();
+                var x = new Obj(60);
+                var source = f.Group(new Obj(0), x);
+                var middle = f.Group(source, new Obj(-50));
+                var target = f.Group(new Obj(100, -40), new Obj(200, 40));
+                if (commonParent) f.Group(middle, target);
+                f.Start();
+                f.Document.Selection.Add(x);
+                for (var i = 0; i < steps; i++) f.Drag(x, 60f / steps);
+                Assert(Holds(target, x) && !Holds(source, x) && !Holds(middle, x),
+                    "the growing ancestor blocked the intended destination");
+            });
+        }
         foreach (var steps in new[] { 1, 12, 24 })
         {
             check($"A sibling transfer reaches the same destination in {steps} pulls", () =>
