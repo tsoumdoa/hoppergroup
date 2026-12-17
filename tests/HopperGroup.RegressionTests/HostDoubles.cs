@@ -421,9 +421,12 @@ namespace Grasshopper.Kernel.Special
                 {
                     foreach (var box in child.ContentBoxes(inflate + 10)) yield return box;
                 }
-                else if (member.Attributes.Bounds.Width > 0 && member.Attributes.Bounds.Height > 0)
+                else
                 {
-                    yield return RectangleF.Inflate(member.Attributes.Bounds, inflate, inflate);
+                    // Reading Bounds recursively evaluates the entire child outline.
+                    var bounds = member.Attributes.Bounds;
+                    if (bounds.Width > 0 && bounds.Height > 0)
+                        yield return RectangleF.Inflate(bounds, inflate, inflate);
                 }
             }
         }

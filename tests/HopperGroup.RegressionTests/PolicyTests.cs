@@ -7,7 +7,7 @@ using Grasshopper.Kernel;
 using Grasshopper.Kernel.Special;
 using HopperGroup;
 
-internal static class PolicyTests
+internal static partial class PolicyTests
 {
     private static void Assert(bool condition, string message)
     {
@@ -47,6 +47,7 @@ internal static class PolicyTests
 
     internal static void Run(Action<string, Action> check)
     {
+        RunTransfers(check);
         // Shake-off from nested groups: m sits in child (with a sibling), child in parent, parent optionally in grand.
         foreach (var levels in new[] { 2, 3 })
         {
@@ -156,6 +157,9 @@ internal static class PolicyTests
             var parent = f.Group(new Obj(0), new Obj(70), child);
             var overlap = f.Group(new Obj(-100, -100), new Obj(300, 100));
             f.Start(); f.Document.Selection.Add(child); f.Drag(moving, 80);
+            Assert(parent.ObjectIDs.Contains(child.InstanceGuid) && !overlap.ObjectIDs.Contains(child.InstanceGuid),
+                "an unrelated overlap stole the child while its footprint intersected the exit buffer");
+            f.Drag(moving, 20);
             Assert(!parent.ObjectIDs.Contains(child.InstanceGuid) && overlap.ObjectIDs.Contains(child.InstanceGuid)
                 && !overlap.ObjectIDs.Contains(parent.InstanceGuid), "geometric ancestry kept an unrelated old parent");
         });
