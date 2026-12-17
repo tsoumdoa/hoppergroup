@@ -9,8 +9,8 @@ namespace HopperGroup
 {
     internal sealed partial class GroupMembershipManager
     {
-        // One drop, placement or Refresh. Geometry and parent links are frozen until
-        // all destinations, removals and undo snapshots have been determined.
+        // Freeze geometry and parent links per gesture. A pending move can
+        // precede the drag, but both share one set of host undo snapshots.
         private sealed class MembershipPlan
         {
             private readonly Dictionary<Guid, IGH_DocumentObject> _objects;
@@ -21,7 +21,7 @@ namespace HopperGroup
             private readonly float _scale;
             private readonly SelectionContext _carried;
             private readonly SelectionContext _destinations;
-            private readonly ILookup<Guid, GroupRegion> _parents;
+            private ILookup<Guid, GroupRegion> _parents;
             private readonly Dictionary<Guid, HashSet<Guid>> _ancestors = new Dictionary<Guid, HashSet<Guid>>();
             private readonly Dictionary<Guid, Transfer> _changes = new Dictionary<Guid, Transfer>();
 
@@ -41,8 +41,7 @@ namespace HopperGroup
                 _before = _live.Values.ToDictionary(g => g.Id, g =>
                     before.TryGetValue(g.Id, out var old) && ReferenceEquals(g.Group, old.Group) ? old : g);
                 _landing = _before;
-                _parents = _before.Values.SelectMany(g => g.Group.ObjectIDs, (group, member) => new { group, member })
-                    .ToLookup(link => link.member, link => link.group);
+                _parents = ParentLinks().ToLookup(link => link.member, link => link.parent);
                 _exits = new Dictionary<Guid, RectangleF>(exits);
                 _scale = scale;
                 _carried = carried;
@@ -102,6 +101,17 @@ namespace HopperGroup
                 return result;
             }
 
+            private IEnumerable<(Guid member, GroupRegion parent)> ParentLinks()
+            {
+                foreach (var parent in _before.Values)
+                    foreach (var member in parent.Group.ObjectIDs)
+                        if (!_changes.TryGetValue(member, out var change) || !change.RemoveFrom.Contains(parent.Group))
+                            yield return (member, parent);
+                foreach (var change in _changes)
+                    if (change.Value.AddTo != null)
+                        yield return (change.Key, _before[change.Value.AddTo.InstanceGuid]);
+            }
+
             public void FreezeLandingRegions(MovementSnapshot snapshot)
             {
                 var shrinking = new HashSet<Guid>();
@@ -119,6 +129,14 @@ namespace HopperGroup
                         return new GroupRegion(g.Group, bounds);
                     return g;
                 });
+
+                // The next gesture sees the earlier transfer's parent links too.
+                // Keep host membership untouched until every undo snapshot is taken.
+                if (_changes.Count > 0)
+                {
+                    _parents = ParentLinks().ToLookup(link => link.member, link => link.parent);
+                    _ancestors.Clear();
+                }
             }
 
             private RectangleF Reference(GroupRegion group) =>
@@ -140,21 +158,28 @@ namespace HopperGroup
                 return _ancestors[id] = result;
             }
 
-            public void PlaceComponent(IGH_DocumentObject obj, SelectionContext motion, HashSet<Guid> editedGroups = null,
-                bool accepted = false)
+            private GroupRegion Innermost(IEnumerable<GroupRegion> hits) =>
+                FindInnermostGroup(hits, (group, other) => Ancestors(other).Contains(group.InstanceGuid));
+
+            public void PlaceComponent(IGH_DocumentObject obj, SelectionContext motion) =>
+                Place(obj.InstanceGuid, obj.Attributes.Bounds, false, motion);
+
+            public void RefreshComponent(IGH_DocumentObject obj, SelectionContext motion,
+                Dictionary<Guid, long> edits, long? placedAt)
             {
-                if (accepted && editedGroups?.Count == 0) return;
+                bool Edited(Guid id) => edits.TryGetValue(id, out var version) && version > placedAt.GetValueOrDefault();
+
                 // Refresh may descend into a manually edited child. A stationary
                 // member cannot exit because of a stale baseline or a layout resize.
-                if (editedGroups != null && _parents.Contains(obj.InstanceGuid))
+                if (_parents.Contains(obj.InstanceGuid))
                 {
-                    if (editedGroups.Count == 0) return;
+                    if (edits.Count == 0) return;
                     var parents = _parents[obj.InstanceGuid].ToList();
                     if (parents.Any(g => IsAutoLocked(g.Group) || motion.IsCarriedGroup(g.Id))) return;
                     var center = GroupPlacementGeometry.Center(obj.Attributes.Bounds);
-                    var child = FindInnermostGroup(_landing.Values.Where(g => editedGroups.Contains(g.Id)
+                    var child = Innermost(_landing.Values.Where(g => Edited(g.Id)
                         && !IsAutoLocked(g.Group) && g.Bounds.Contains(center)
-                        && parents.All(parent => Ancestors(g.Id).Contains(parent.Id))), _objects);
+                        && parents.All(parent => Ancestors(g.Id).Contains(parent.Id))));
                     if (child != null)
                     {
                         var transfer = new Transfer { AddTo = child.Group };
@@ -165,7 +190,8 @@ namespace HopperGroup
                 }
                 // A previously accepted outside drop may enter a new, unlocked or
                 // manually edited group, never an unchanged group elsewhere.
-                Place(obj.InstanceGuid, obj.Attributes.Bounds, false, motion, accepted ? editedGroups : null);
+                if (!placedAt.HasValue) PlaceComponent(obj, motion);
+                else if (edits.Count > 0) Place(obj.InstanceGuid, obj.Attributes.Bounds, false, motion, Edited);
             }
 
             public void PlaceGroups(SelectionContext native, bool prior, MovementSnapshot snapshot = null)
@@ -183,7 +209,7 @@ namespace HopperGroup
             }
 
             private void Place(Guid id, RectangleF box, bool isGroup, SelectionContext motion,
-                HashSet<Guid> eligibleTargets = null)
+                Func<Guid, bool> eligible = null)
             {
                 var center = GroupPlacementGeometry.Center(box);
                 bool Fits(RectangleF region) => isGroup
@@ -203,7 +229,7 @@ namespace HopperGroup
                 {
                     if (IsAutoLocked(parent.Group) || motion.IsCarriedGroup(parent.Id))
                         fixedParent = true;
-                    else if (InExit(Reference(parent)) && InExit(parent.Bounds))
+                    else if (InExit(Reference(parent)) && InExit(_landing[parent.Id].Bounds))
                         held.Add(parent);
                     else
                         transfer.RemoveFrom.Add(parent.Group);
@@ -218,7 +244,7 @@ namespace HopperGroup
                         if (Ancestors(candidate).Contains(parent.Id)) return true;
                         // Short pulls can grow the current outline around the
                         // dragged item. Use the same two limits as the exit test.
-                        if ((Fits(parent.Bounds) && Fits(Reference(parent)))
+                        if ((Fits(_landing[parent.Id].Bounds) && Fits(Reference(parent)))
                             || Ancestors(parent.Id).Contains(candidate)) return false;
                         // Outside the outline but still in its buffer: permit an
                         // intentional transfer to another branch of this hierarchy.
@@ -239,7 +265,7 @@ namespace HopperGroup
                         // it a destination or keep the item in its branch.
                         if (current.Count > 0 && Ancestors(id).Contains(group.Id)
                             && !Fits(Reference(group))) continue;
-                        if (eligibleTargets != null && !eligibleTargets.Contains(group.Id)) continue;
+                        if (eligible != null && !eligible(group.Id)) continue;
                         if (isGroup && (motion.IsCarriedGroup(group.Id)
                             || Ancestors(group.Id).Contains(id)
                             || Ancestors(group.Id).Any(motion.IsCarriedGroup))) continue;
@@ -252,13 +278,13 @@ namespace HopperGroup
                     {
                         // A buffered source can rule out adding to the ancestor
                         // itself, but that ancestor still defines the sibling branch.
-                        var scope = FindInnermostGroup(Ancestors(id).Select(key => _landing[key])
+                        var scope = Innermost(Ancestors(id).Select(key => _landing[key])
                             .Where(g => !current.Contains(_before[g.Id]) && !IsAutoLocked(g.Group)
-                                && !motion.IsCarriedGroup(g.Id) && Fits(g.Bounds) && Fits(Reference(g))), _objects);
+                                && !motion.IsCarriedGroup(g.Id) && Fits(g.Bounds) && Fits(Reference(g))));
                         if (scope != null)
                             hits.RemoveAll(g => g.Id != scope.Id && !Ancestors(g.Id).Contains(scope.Id));
                     }
-                    var target = FindInnermostGroup(hits, _objects);
+                    var target = Innermost(hits);
                     if (target != null)
                     {
                         transfer.RemoveFrom.AddRange(held.Select(g => g.Group));

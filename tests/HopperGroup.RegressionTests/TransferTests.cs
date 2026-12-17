@@ -12,6 +12,7 @@ internal static partial class PolicyTests
 
     private static void RunTransfers(Action<string, Action> check)
     {
+        RunPendingTransfers(check);
         foreach (var scale in new[] { 0f, 1f, 2f })
             check($"Mixed drags and external moves preserve the hierarchy (Exit Scale {scale})",
                 () => ExerciseMixedMoves(scale));
