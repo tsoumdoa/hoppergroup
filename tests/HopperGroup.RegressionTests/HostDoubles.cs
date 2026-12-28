@@ -140,6 +140,7 @@ namespace Grasshopper.Kernel
     }
     public interface IGH_DocumentObject
     {
+        Guid ComponentGuid { get; }
         Guid InstanceGuid
         {
             get;
@@ -159,6 +160,7 @@ namespace Grasshopper.Kernel
     }
     public class Obj : IGH_DocumentObject
     {
+        public virtual Guid ComponentGuid => Guid.Empty;
         public Guid InstanceGuid
         {
             get; set;
@@ -531,7 +533,6 @@ namespace Grasshopper.Kernel
         protected virtual void RegisterOutputParams(GH_OutputParamManager manager) { }
         protected virtual void SolveInstance(IGH_DataAccess data) { }
         protected virtual Bitmap Icon => null;
-        public virtual Guid ComponentGuid => Guid.Empty;
         public void Solve(IGH_DataAccess data) { ClearRuntimeMessages(); SolveInstance(data); }
     }
     public class DataAccess : IGH_DataAccess

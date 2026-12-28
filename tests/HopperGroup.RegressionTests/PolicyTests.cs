@@ -48,6 +48,7 @@ internal static partial class PolicyTests
     internal static void Run(Action<string, Action> check)
     {
         RunTransfers(check);
+        RunAnnotations(check);
         // Shake-off from nested groups: m sits in child (with a sibling), child in parent, parent optionally in grand.
         foreach (var levels in new[] { 2, 3 })
         {

@@ -18,6 +18,7 @@ aectooling by tomoS
 - For other selections (no group, only one group, or two or more groups with no selected group under the cursor), tap `G` twice, then click anywhere inside the destination group (including a component or empty space). The innermost group under the cursor receives the captured selection. A group-only selection can be nested this way. Press `Esc` to cancel. All GG flows use the larger of 650 ms and the system double-click interval and show feedback such as `Last: +3 → 'Inputs'`.
 - Provides manual refresh and optional debug logging.
 - Groups with `[lock]` anywhere in their nickname (case-insensitive) opt out: drag, placement, nested-group handling, deletion promotion, and Refresh never edit their membership. They are skipped as automatic destinations, so the next eligible containing group is used, or none. Explicit GG additions can still target them.
+- HopperDraw annotations never join or leave a group automatically, whether drawn, dragged or refreshed. Add them with `Ctrl+G` or GG; they then move with their group, and stay in it until removed by hand.
 - Marks cached group regions dirty when groups are created or deleted.
 
 ## Compatibility
