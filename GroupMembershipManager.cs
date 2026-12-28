@@ -1260,7 +1260,7 @@ namespace HopperGroup
                         foreach (var id in priorMoves)
                         {
                             if (gestureMovedIds?.Contains(id) == true) continue;
-                            if (index.TryGetValue(id, out var obj) && IsManagedObject(obj))
+                            if (index.TryGetValue(id, out var obj) && IsPlaceable(obj))
                                 plan.PlaceComponent(obj, carried);
                         }
                         plan.PlaceGroups(selectionContext, prior: true, snapshot: externalSnapshot);
@@ -1268,7 +1268,7 @@ namespace HopperGroup
                     }
                     foreach (var id in processedIds)
                     {
-                        if (!index.TryGetValue(id, out var obj) || !IsManagedObject(obj)) continue;
+                        if (!index.TryGetValue(id, out var obj) || !IsPlaceable(obj)) continue;
                         var native = gestureMovedIds?.Contains(id) == true;
                         if (!native && priorMoves.Contains(id)) continue;
                         if (refreshAll)
@@ -1640,6 +1640,13 @@ namespace HopperGroup
             return obj != null && !(obj is GH_Group) && obj.Attributes != null
                 && obj.Attributes.Bounds.Width > 0f && obj.Attributes.Bounds.Height > 0f;
         }
+
+        // HopperDraw annotations are drawn over groups, not placed into them: only explicit
+        // commands change their membership. They still count as contents of their group.
+        private static readonly Guid AnnotationId = new Guid("96eaac68-5b6c-45a2-a21d-8d20720b58ed");
+
+        private static bool IsPlaceable(IGH_DocumentObject obj) =>
+            IsManagedObject(obj) && obj.ComponentGuid != AnnotationId;
 
         private static PointF GetMovementPosition(IGH_DocumentObject obj)
         {
