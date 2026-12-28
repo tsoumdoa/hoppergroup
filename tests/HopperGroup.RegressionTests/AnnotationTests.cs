@@ -13,20 +13,24 @@ internal static partial class PolicyTests
 
     private static void RunAnnotations(Action<string, Action> check)
     {
-        check("Drawing an annotation inside a group leaves it ungrouped", () =>
+        // HopperDraw records its own undo, so placement is only noticed on mouse-up; a native Add record is noticed at once.
+        foreach (var native in new[] { false, true })
         {
-            using var f = new Fixture();
-            var group = f.Group(new Obj(0), new Obj(200));
-            f.Start();
-            f.Canvas.Down();
-            var drawn = new Annotation(100);
-            f.Document.AddWithUndo(drawn);
-            f.Document.Selection.Add(drawn);
-            f.Canvas.Up();
-            f.Canvas.Down(); f.Canvas.Up();
-            f.Manager.RefreshAllObjects();
-            Assert(!Holds(group, drawn) && f.Document.UndoServer.UndoCount == 1, "the drawing joined the group under it");
-        });
+            check($"Drawing an annotation inside a group leaves it ungrouped (native record: {native})", () =>
+            {
+                using var f = new Fixture();
+                var group = f.Group(new Obj(0), new Obj(200));
+                f.Start();
+                f.Canvas.Down();
+                var drawn = new Annotation(100);
+                if (native) f.Document.AddWithUndo(drawn); else f.Document.Add(drawn);
+                f.Document.Selection.Add(drawn);
+                f.Canvas.Up();
+                f.Canvas.Down(); f.Canvas.Up();
+                f.Manager.RefreshAllObjects();
+                Assert(!Holds(group, drawn) && f.Document.UndoServer.UndoCount == (native ? 1 : 0), "the drawing joined the group under it");
+            });
+        }
         foreach (var external in new[] { false, true })
         {
             foreach (var joined in new[] { false, true })
