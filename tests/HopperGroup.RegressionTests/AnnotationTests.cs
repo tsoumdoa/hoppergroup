@@ -81,6 +81,24 @@ internal static partial class PolicyTests
             Assert(Holds(group, part) && Holds(group, drawn) && f.Document.UndoServer.UndoCount == 0,
                 "the next drag ignored the annotation's new position");
         });
+        foreach (var refresh in new[] { false, true })
+        foreach (var inside in new[] { false, true })
+        check($"External movement uses the updated annotation outline (Refresh: {refresh}, member: {inside})", () =>
+        {
+            using var f = new Fixture();
+            var part = new Obj(inside ? 0 : 1000);
+            var drawn = new Annotation(60);
+            var group = f.Group(new Obj(30), drawn);
+            var other = new Obj(2000);
+            f.Document.AddBatch(part, other);
+            if (inside) group.AddObject(part.InstanceGuid);
+            f.Start();
+            f.Drag(drawn, 200);
+            part.Move(inside ? 160 : -840);
+            if (refresh) f.Manager.RefreshAllObjects(); else f.Drag(other, 10);
+            Assert(Holds(group, part) && Holds(group, drawn), "external movement ignored the new annotation position");
+        });
+
         check("GG still adds an annotation", () =>
         {
             using var f = new Fixture();

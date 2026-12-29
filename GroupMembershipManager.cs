@@ -40,6 +40,8 @@ namespace HopperGroup
         private readonly Dictionary<Guid, RectangleF> _exitBaselineBounds = new Dictionary<Guid, RectangleF>();
         private readonly Dictionary<Guid, HashSet<Guid>> _settledGroupMembers = new Dictionary<Guid, HashSet<Guid>>();
         private readonly Dictionary<Guid, PointF> _settledObjectPositions = new Dictionary<Guid, PointF>();
+        private readonly Dictionary<Guid, HashSet<Guid>> _hiddenGroupMembers = new Dictionary<Guid, HashSet<Guid>>();
+        private readonly HashSet<Guid> _movedAnnotations = new HashSet<Guid>();
         private readonly HashSet<Guid> _newGroupIdsSinceSettled = new HashSet<Guid>();
         private readonly HashSet<Guid> _newObjectIdsSinceSettled = new HashSet<Guid>();
         // An outside drop is a placement decision too. A group can grow around
@@ -357,6 +359,8 @@ namespace HopperGroup
                     CaptureTargetEdits();
                 foreach (var group in e.Objects.OfType<GH_Group>())
                 {
+                    if (!DocumentIndex().TryGetValue(group.InstanceGuid, out var firstGroup)
+                        || !ReferenceEquals(firstGroup, group)) continue;
                     _newGroupIdsSinceSettled.Add(group.InstanceGuid);
                     // A pasted group may not have a visible outline until first paint.
                     ObserveTarget(group, _editVersion + 1);
@@ -416,6 +420,7 @@ namespace HopperGroup
                 _addedObjectIds.Remove(obj.InstanceGuid);
                 _positionsAtMouseDown.Remove(obj.InstanceGuid);
                 _settledObjectPositions.Remove(obj.InstanceGuid);
+                _movedAnnotations.Remove(obj.InstanceGuid);
                 _newObjectIdsSinceSettled.Remove(obj.InstanceGuid);
                 if (_acceptedPlacements.TryGetValue(obj.InstanceGuid, out var placedAt))
                 {
@@ -562,7 +567,11 @@ namespace HopperGroup
             {
                 if (obj is GH_Group group)
                 {
-                    if (group.ObjectIDs.Count > 0) groupCount++;
+                    if (_hiddenGroupMembers.TryGetValue(group.InstanceGuid, out var hidden))
+                    {
+                        if (!hidden.SetEquals(group.ObjectIDs)) unchanged = false;
+                    }
+                    else groupCount++;
                     continue;
                 }
                 if (!IsManagedObject(obj)) continue;
@@ -671,7 +680,10 @@ namespace HopperGroup
                 // The next drag must count these annotations as stationary content
                 // at their new anchors, without settling any pending component moves.
                 foreach (var annotation in movedObjects)
+                {
                     _settledObjectPositions[annotation.InstanceGuid] = GetMovementPosition(annotation);
+                    _movedAnnotations.Add(annotation.InstanceGuid);
+                }
                 ClearDragState();
                 return;
             }
@@ -904,8 +916,10 @@ namespace HopperGroup
             var objectsById = DocumentIndex();
             var recordedGroups = new HashSet<Guid>();
             var changes = 0;
-            // Date pending child edits before accepting the explicit destination.
-            CaptureTargetEdits();
+            // A previously empty child can acquire members without a document
+            // notification, before it has appeared in the visible region cache.
+            var observedAt = _editVersion + 1;
+            foreach (var group in objectsById.Values.OfType<GH_Group>()) ObserveTarget(group, observedAt);
             var existing = new HashSet<Guid>(target.ObjectIDs);
             foreach (var id in _shortcutObjectIds)
             {
@@ -983,6 +997,8 @@ namespace HopperGroup
             _settledGroupMembers.Clear();
             _settledObjectPositions.Clear();
             _cachedLeafBounds.Clear();
+            _hiddenGroupMembers.Clear();
+            _movedAnnotations.Clear();
             _newGroupIdsSinceSettled.Clear();
             _newObjectIdsSinceSettled.Clear();
             _acceptedPlacements.Clear();
@@ -1051,6 +1067,7 @@ namespace HopperGroup
                 _cachedLeafBounds[obj.InstanceGuid] = obj.Attributes.Bounds;
             }
 
+            _movedAnnotations.Clear();
             _newGroupIdsSinceSettled.Clear();
             _newObjectIdsSinceSettled.Clear();
             _hasSettledLayout = true;
@@ -1086,6 +1103,9 @@ namespace HopperGroup
             var objectsById = DocumentIndex();
             var boundsById = new Dictionary<Guid, RectangleF>();
             var changedGroups = new HashSet<Guid>();
+            // A parent can precede its pasted descendants in document order.
+            if (_newGroupIdsSinceSettled.Count > 0 || _movedAnnotations.Count > 0)
+                foreach (var group in objectsById.Values.OfType<GH_Group>()) group.ExpireCaches();
             foreach (var group in objectsById.Values.OfType<GH_Group>())
             {
                 var bounds = GetSettledGroupBounds(group, objectsById, boundsById, changedGroups,
@@ -1117,7 +1137,10 @@ namespace HopperGroup
             }
 
             _settledGroupMembers.TryGetValue(id, out var previousMembers);
-            var changed = newGroup || previousMembers == null || !previousMembers.SetEquals(group.ObjectIDs);
+            // Reconstruct affected outlines using the annotation's updated anchor
+            // while retaining settled positions for pending component moves.
+            var changed = newGroup || previousMembers == null || !previousMembers.SetEquals(group.ObjectIDs)
+                || (_movedAnnotations.Count > 0 && _movedAnnotations.Overlaps(group.ObjectIDs));
             RectangleF? currentContent = null;
             RectangleF? settledContent = null;
             foreach (var memberId in group.ObjectIDs)
@@ -1469,6 +1492,7 @@ namespace HopperGroup
         private void RebuildGroupCache()
         {
             _groups.Clear();
+            _hiddenGroupMembers.Clear();
 
             if (_document == null)
             {
@@ -1486,6 +1510,7 @@ namespace HopperGroup
                 {
                     _groups.Add(region);
                 }
+                else _hiddenGroupMembers[group.InstanceGuid] = new HashSet<Guid>(group.ObjectIDs);
             }
 
             _groups.Sort((left, right) => left.Area.CompareTo(right.Area));

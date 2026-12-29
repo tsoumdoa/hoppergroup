@@ -101,6 +101,25 @@ internal static partial class PolicyTests
             Assert(Holds(parent, part) && !Holds(child, part), "Refresh overrode Ctrl+G");
         });
 
+        foreach (var position in new[] { -150, 350 })
+        check($"Parent-first nested paste uses fresh child bounds at {position}", () =>
+        {
+            using var f = new Fixture();
+            var other = new Obj(2000);
+            f.Document.Add(other); f.Start();
+            var a = new Obj(-200); var b = new Obj(-100);
+            var child = new GH_Group(f.Document) { CacheBounds = true };
+            var parent = new GH_Group(f.Document) { CacheBounds = true };
+            child.AddObject(a.InstanceGuid); child.AddObject(b.InstanceGuid);
+            parent.AddObject(child.InstanceGuid);
+            f.Document.AddBatch(parent, child, a, b);
+            a.Move(500); b.Move(500);
+            other.Move(position - 2000);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(parent, other) && Holds(child, other) == (position == 350),
+                "parent retained the pre-offset bounds of a cached child");
+        });
+
         foreach (var mode in new[] { "old", "current", "drag" })
         check($"Pending moves use the final pasted outline ({mode})", () =>
         {
@@ -153,6 +172,21 @@ internal static partial class PolicyTests
             else parent.AddObject(part.InstanceGuid);
             f.Manager.RefreshAllObjects();
             Assert(Holds(parent, part) && !Holds(child, part), "an earlier child edit overrode the manual addition");
+        });
+
+        check("GG honors a parent choice when a previously empty child becomes visible", () =>
+        {
+            using var f = new Fixture();
+            var child = f.Group();
+            var parent = f.Group(new Obj(0), child, new Obj(1000));
+            var anchor = new Obj(500); var part = new Obj(500);
+            f.Document.AddBatch(anchor, part);
+            f.Start();
+            child.AddObject(anchor.InstanceGuid);
+            f.Document.Selection.Add(parent); f.Document.Selection.Add(part);
+            f.Canvas.GG();
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(parent, part) && !Holds(child, part), "a newly visible child overrode GG");
         });
 
         check("Auto-pan can end a drag at the original screen pixel", () =>
