@@ -51,6 +51,56 @@ internal static partial class PolicyTests
             });
         }
 
+        foreach (var refresh in new[] { false, true })
+        foreach (var method in new[] { "native", "GG", "Ctrl+G" })
+        foreach (var destination in new[] { -150, 100, 450 })
+        check($"Mixed group uses final paste positions ({method}, x={destination}, Refresh: {refresh})", () =>
+        {
+            using var f = new Fixture();
+            var existing = new Obj(700); var incoming = new Obj(3000); var other = new Obj(6000);
+            f.Document.AddBatch(existing, incoming, other);
+            f.Start();
+            var a = new Obj(-200); var b = new Obj(-100);
+            GH_Group group;
+            if (method == "Ctrl+G")
+            {
+                f.Document.AddBatch(a, b);
+                a.Move(600); b.Move(600);
+                group = f.Group(a, b, existing);
+            }
+            else
+            {
+                group = new GH_Group(f.Document);
+                group.AddObject(a.InstanceGuid); group.AddObject(b.InstanceGuid);
+                f.Document.AddBatch(a, b, group);
+                a.Move(600); b.Move(600);
+                if (method == "native") group.AddObject(existing.InstanceGuid);
+                else
+                {
+                    f.Document.Selection.Add(group); f.Document.Selection.Add(existing);
+                    f.Canvas.GG();
+                    f.Document.Selection.Clear();
+                }
+            }
+            incoming.Move(destination - 3000);
+            if (refresh) f.Manager.RefreshAllObjects(); else f.Drag(other, 10);
+            Assert(Holds(group, a) && Holds(group, b) && Holds(group, existing)
+                && Holds(group, incoming) == (destination == 450), "mixed group used stale insertion coordinates");
+        });
+
+        check("Ctrl+G into a new parent takes precedence over a pending child edit", () =>
+        {
+            using var f = new Fixture();
+            var child = f.Group(new Obj(450), new Obj(550));
+            var extra = new Obj(470); var part = new Obj(500);
+            f.Document.AddBatch(extra, part);
+            f.Start();
+            child.AddObject(extra.InstanceGuid);
+            var parent = f.Group(child, part);
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(parent, part) && !Holds(child, part), "Refresh overrode Ctrl+G");
+        });
+
         foreach (var mode in new[] { "old", "current", "drag" })
         check($"Pending moves use the final pasted outline ({mode})", () =>
         {

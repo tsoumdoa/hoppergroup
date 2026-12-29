@@ -353,14 +353,19 @@ namespace HopperGroup
             // Timestamp earlier manual edits before accepting this insertion.
             if (!_handlingDrop && _hasSettledLayout)
             {
+                if (e.Objects.Any(o => o != null && o.ComponentGuid != AnnotationId))
+                    CaptureTargetEdits();
                 foreach (var group in e.Objects.OfType<GH_Group>())
                 {
                     _newGroupIdsSinceSettled.Add(group.InstanceGuid);
                     // A pasted group may not have a visible outline until first paint.
                     ObserveTarget(group, _editVersion + 1);
+                    // Ctrl+G explicitly places the selected objects in this parent,
+                    // even if one of its children also has a pending edit.
+                    foreach (var member in group.ObjectIDs)
+                        if (_settledObjectPositions.ContainsKey(member))
+                            _acceptedPlacements[member] = _editVersion;
                 }
-                if (e.Objects.Any(o => o != null && !(o is GH_Group) && o.ComponentGuid != AnnotationId))
-                    CaptureTargetEdits();
             }
             // A single insertion needs just one lookup, without allocating a
             // full index. Batch additions share one quiet index.
@@ -1103,25 +1108,16 @@ namespace HopperGroup
             {
                 return cached;
             }
-            // An insertion-time outline predates the paste offset. Use the final
-            // position, frozen before the current drag if one is in progress.
-            // Ctrl+G can also create a group around existing objects. Preserve
-            // their settled anchors so a pending move cannot expand the target.
-            if (_newGroupIdsSinceSettled.Contains(id) && group.ObjectIDs.All(member =>
-                (!_settledObjectPositions.ContainsKey(member) || _newObjectIdsSinceSettled.Contains(member))
-                && (!_settledGroupMembers.ContainsKey(member) || _newGroupIdsSinceSettled.Contains(member))))
-            {
-                changedGroups.Add(id);
-                return boundsById[id] = snapshot != null && snapshot.GroupBounds.TryGetValue(id, out var start)
-                    ? start : GetCurrentGroupBounds(group);
-            }
+            // A group can contain both pasted and previously settled members.
+            // Rebuild its initial outline from the appropriate anchor for each.
+            var newGroup = _newGroupIdsSinceSettled.Contains(id);
             if (!visiting.Add(id))
             {
                 return RectangleF.Empty;
             }
 
             _settledGroupMembers.TryGetValue(id, out var previousMembers);
-            var changed = previousMembers == null || !previousMembers.SetEquals(group.ObjectIDs);
+            var changed = newGroup || previousMembers == null || !previousMembers.SetEquals(group.ObjectIDs);
             RectangleF? currentContent = null;
             RectangleF? settledContent = null;
             foreach (var memberId in group.ObjectIDs)
@@ -1141,6 +1137,16 @@ namespace HopperGroup
                     if (previousMembers != null && previousMembers.Contains(memberId))
                     {
                         settled = childBounds;
+                    }
+                }
+                else if (newGroup && _newObjectIdsSinceSettled.Contains(memberId))
+                {
+                    // Insertion coordinates can precede the paste offset. Use the
+                    // final position, frozen at mouse-down for an active drag.
+                    if (snapshot != null && snapshot.ObjectPositions.TryGetValue(memberId, out var pasted))
+                    {
+                        var now = GetMovementPosition(member);
+                        settled.Offset(pasted.X - now.X, pasted.Y - now.Y);
                     }
                 }
                 // For a new member, use its add-time position only when the whole group
