@@ -148,7 +148,7 @@ If a split move would remove every visible member with no replacement, the least
 
 Component movement is tracked using pivots, so resizing labels or other layout changes do not count as component drags. Scribbles retain center-based movement tracking because their corner pivots change when rotating in place. Matching movement offsets allow one canvas unit of layout rounding. When the group itself is selected, this also preserves members whose movement rounds to zero during a small group drag. Empty nested groups and members without usable canvas bounds do not prevent the tracked members from carrying their group. Containment and exit distances still use the visible bounds and object centers described above.
 
-For objects with an established layout, moves made outside a canvas drag, such as keyboard or script repositioning, are reconciled on the next manual `Refresh` or component or group drag. Before the first layout snapshot after insertion, a loose object’s final position is treated as part of insertion. Groups whose members all translate together keep their membership. Clicking without moving anything leaves pending moves untouched.
+For objects with an established layout, moves made outside a canvas drag, such as keyboard or script repositioning, are reconciled on the next manual `Refresh` or component or group drag. Before the first layout snapshot after insertion, a loose object's final position is treated as part of insertion. Groups whose members all translate together keep their membership. Clicking without moving anything leaves pending moves untouched.
 
 When an external group move is followed by a member drag, the drag uses the group's translated boundary at mouse-down. Individual members can still leave that boundary. Completed Undo and Redo operations reset the stored layout so later movement or Refresh preserves the restored memberships.
 
@@ -178,7 +178,7 @@ Run the Windows input checks with the .NET 10 SDK on Windows:
 dotnet run --project tests/HopperGroup.WindowsInputTests -c Release
 ```
 
-To exercise HopperDraw’s production Windows input hook in both installation orders, run the following from this repository with HopperDraw checked out beside it.
+To exercise HopperDraw's production Windows input hook in both installation orders, run the following from this repository with HopperDraw checked out beside it.
 
 ```powershell
 dotnet run --project tests/HopperGroup.WindowsInputTests -c Release "-p:HopperDrawRoot=$((Resolve-Path ../HopperDraw).Path)"

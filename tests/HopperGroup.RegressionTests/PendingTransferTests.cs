@@ -69,7 +69,23 @@ internal static partial class PolicyTests
                 "a pending move restored the pre-paste outline");
         });
 
-        check("GG into a parent takes precedence over earlier child edits", () =>
+        foreach (var refresh in new[] { false, true })
+        check($"Ctrl+G retains settled geometry for existing components (Refresh: {refresh})", () =>
+        {
+            using var f = new Fixture();
+            var a = new Obj(0); var b = new Obj(100);
+            var c = new Obj(3000); var other = new Obj(5000);
+            f.Document.AddBatch(a, b, c, other);
+            f.Start();
+            var group = f.Group(a, b);
+            a.Move(1000); c.Move(-2500);
+            if (refresh) f.Manager.RefreshAllObjects(); else f.Drag(other, 10);
+            Assert(!Holds(group, a) && Holds(group, b) && !Holds(group, c),
+                "a moved member stretched a new group around an unrelated object");
+        });
+
+        foreach (var method in new[] { "GG", "native", "native after insertion" })
+        check($"A parent addition takes precedence over earlier child edits ({method})", () =>
         {
             using var f = new Fixture();
             var child = f.Group(new Obj(450), new Obj(550));
@@ -78,10 +94,15 @@ internal static partial class PolicyTests
             f.Document.Add(extra); f.Document.Add(part);
             f.Start();
             child.AddObject(extra.InstanceGuid);
-            f.Document.Selection.Add(parent); f.Document.Selection.Add(part);
-            f.Canvas.GG();
+            if (method == "native after insertion") f.Document.Add(new Obj(3000));
+            if (method == "GG")
+            {
+                f.Document.Selection.Add(parent); f.Document.Selection.Add(part);
+                f.Canvas.GG();
+            }
+            else parent.AddObject(part.InstanceGuid);
             f.Manager.RefreshAllObjects();
-            Assert(Holds(parent, part) && !Holds(child, part), "an earlier child edit overrode GG");
+            Assert(Holds(parent, part) && !Holds(child, part), "an earlier child edit overrode the manual addition");
         });
 
         check("Auto-pan can end a drag at the original screen pixel", () =>

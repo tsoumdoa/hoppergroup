@@ -357,7 +357,7 @@ namespace HopperGroup
                 {
                     _newGroupIdsSinceSettled.Add(group.InstanceGuid);
                     // A pasted group may not have a visible outline until first paint.
-                    ObserveTarget(group);
+                    ObserveTarget(group, _editVersion + 1);
                 }
                 if (e.Objects.Any(o => o != null && !(o is GH_Group) && o.ComponentGuid != AnnotationId))
                     CaptureTargetEdits();
@@ -992,10 +992,13 @@ namespace HopperGroup
         {
             // Observe each edit once, even across multiple insertions. Keep the
             // settled geometry separate so pending translations are preserved.
-            foreach (var region in _groups) ObserveTarget(region.Group);
+            // Edits first seen together have no reliable ordering. Give them
+            // one timestamp so group iteration order cannot override a manual link.
+            var observedAt = _editVersion + 1;
+            foreach (var region in _groups) ObserveTarget(region.Group, observedAt);
         }
 
-        private void ObserveTarget(GH_Group group)
+        private void ObserveTarget(GH_Group group, long observedAt)
         {
             var id = group.InstanceGuid;
             if (IsAutoLocked(group))
@@ -1007,13 +1010,17 @@ namespace HopperGroup
             if (_observedTargets.TryGetValue(id, out var previous) && previous.SetEquals(group.ObjectIDs)) return;
             var members = new HashSet<Guid>(group.ObjectIDs);
             _observedTargets[id] = members;
+            _editVersion = observedAt;
             if (previous == null || !members.IsSubsetOf(previous))
-                _pendingTargetEdits[id] = ++_editVersion;
+                _pendingTargetEdits[id] = observedAt;
             if (previous == null) return;
-            // Removal is a placement decision, not an invitation to rejoin.
-            foreach (var removed in previous)
-                if (!members.Contains(removed) && _settledObjectPositions.ContainsKey(removed))
-                    _acceptedPlacements[removed] = _editVersion;
+            // Native additions and removals both establish an explicit placement.
+            // The previous set may also be the settled geometry snapshot.
+            var changed = new HashSet<Guid>(previous);
+            changed.SymmetricExceptWith(members);
+            foreach (var member in changed)
+                if (_settledObjectPositions.ContainsKey(member))
+                    _acceptedPlacements[member] = observedAt;
         }
 
         private void RememberSettledLayout(bool preserveExitBaselines = false, SelectionContext carried = null)
@@ -1098,7 +1105,11 @@ namespace HopperGroup
             }
             // An insertion-time outline predates the paste offset. Use the final
             // position, frozen before the current drag if one is in progress.
-            if (_newGroupIdsSinceSettled.Contains(id))
+            // Ctrl+G can also create a group around existing objects. Preserve
+            // their settled anchors so a pending move cannot expand the target.
+            if (_newGroupIdsSinceSettled.Contains(id) && group.ObjectIDs.All(member =>
+                (!_settledObjectPositions.ContainsKey(member) || _newObjectIdsSinceSettled.Contains(member))
+                && (!_settledGroupMembers.ContainsKey(member) || _newGroupIdsSinceSettled.Contains(member))))
             {
                 changedGroups.Add(id);
                 return boundsById[id] = snapshot != null && snapshot.GroupBounds.TryGetValue(id, out var start)
