@@ -31,7 +31,8 @@ internal static partial class PolicyTests
                 Assert(Holds(target, copy), "the next intentional group drag failed to nest the copy");
             });
 
-            check($"GG overrides a delayed paste offset over a child (Refresh: {refresh})", () =>
+            foreach (var gg in new[] { false, true })
+            check($"Manual membership overrides a delayed paste offset over a child (GG: {gg}, Refresh: {refresh})", () =>
             {
                 using var f = new Fixture();
                 var child = f.Group(new Obj(450), new Obj(550));
@@ -42,14 +43,27 @@ internal static partial class PolicyTests
                 var copy = new Obj(0);
                 f.Document.Add(copy); copy.Move(500);
                 f.Document.Selection.Add(parent); f.Document.Selection.Add(copy);
-                f.Canvas.GG();
-                Assert(Holds(parent, copy), "GG did not add to the chosen parent");
+                if (gg) f.Canvas.GG(); else parent.AddObject(copy.InstanceGuid);
+                Assert(Holds(parent, copy), "manual addition failed");
                 f.Document.Selection.Clear();
                 if (refresh) f.Manager.RefreshAllObjects(); else f.Drag(other, 10);
-                Assert(Holds(parent, copy) && !Holds(child, copy), "the paste offset overrode GG");
+                Assert(Holds(parent, copy) && !Holds(child, copy), "the paste offset overrode a manual addition");
             });
         }
 
+        check("Auto-pan can end a drag at the original screen pixel", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(100));
+            var part = new Obj(200);
+            f.Document.Add(part);
+            f.Start();
+            f.Canvas.Down();
+            f.Canvas.Viewport.Offset = new PointF(150, 0);
+            part.Move(-150);
+            f.Canvas.ClickUp();
+            Assert(Holds(group, part), "auto-pan hid a real drag");
+        });
         check("Undoing deletion of a group does not make it a new Refresh destination", () =>
         {
             using var f = new Fixture();

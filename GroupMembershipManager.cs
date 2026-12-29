@@ -73,6 +73,7 @@ namespace HopperGroup
         private bool _hasMouseDownSnapshot;
         private bool _hasSettledLayout;
         private Point _mouseDownLocation;
+        private PointF _mouseDownCanvasPoint;
         private int _undoCountAtMouseDown;
         private float _exitScale = GroupPlacementGeometry.DefaultExitScale;
 
@@ -593,6 +594,7 @@ namespace HopperGroup
 
             _hasMouseDownSnapshot = true;
             _mouseDownLocation = e.Location;
+            _mouseDownCanvasPoint = _canvas.Viewport.UnprojectPoint(e.Location);
             _undoCountAtMouseDown = _document.UndoServer.UndoCount;
             Log("Frozen group cache at drag start.");
         }
@@ -632,7 +634,9 @@ namespace HopperGroup
                 _owner?.ScheduleOutputRefresh();
             }
 
-            if (!_hasMouseDownSnapshot || e.Location == _mouseDownLocation)
+            // Auto-pan may move the canvas beneath a stationary pointer.
+            if (!_hasMouseDownSnapshot || (e.Location == _mouseDownLocation
+                && _canvas.Viewport.UnprojectPoint(e.Location) == _mouseDownCanvasPoint))
             {
                 ClearDragState();
                 return;
@@ -655,6 +659,10 @@ namespace HopperGroup
             // into HopperDraw's undo step. Whole groups still move as a unit.
             if (!groupMoved && !selectionContext.HasCarriedGroups && !movedObjects.Any(IsPlaceable))
             {
+                // The next drag must count these annotations as stationary content
+                // at their new anchors, without settling any pending component moves.
+                foreach (var annotation in movedObjects)
+                    _settledObjectPositions[annotation.InstanceGuid] = GetMovementPosition(annotation);
                 ClearDragState();
                 return;
             }
@@ -1352,7 +1360,9 @@ namespace HopperGroup
                     {
                         foreach (var id in priorMoves)
                         {
-                            if (gestureMovedIds?.Contains(id) == true) continue;
+                            // A new manual member can help establish a whole-group
+                            // translation, but its insertion offset cannot reparent it.
+                            if (gestureMovedIds?.Contains(id) == true || _newObjectIdsSinceSettled.Contains(id)) continue;
                             if (index.TryGetValue(id, out var obj) && IsPlaceable(obj))
                                 plan.PlaceComponent(obj, carried);
                         }

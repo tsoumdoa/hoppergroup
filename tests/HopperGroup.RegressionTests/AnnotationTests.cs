@@ -69,6 +69,18 @@ internal static partial class PolicyTests
             f.Manager.RefreshAllObjects();
             Assert(!Holds(group, part), "the drawing gesture lost a pending component move");
         });
+        check("A dragged annotation extends the outline for the next component drag", () =>
+        {
+            using var f = new Fixture();
+            var part = new Obj(0);
+            var drawn = new Annotation(60);
+            var group = f.Group(part, new Obj(30), drawn);
+            f.Start();
+            f.Drag(drawn, 150);
+            f.Drag(part, 120);
+            Assert(Holds(group, part) && Holds(group, drawn) && f.Document.UndoServer.UndoCount == 0,
+                "the next drag ignored the annotation's new position");
+        });
         check("GG still adds an annotation", () =>
         {
             using var f = new Fixture();
