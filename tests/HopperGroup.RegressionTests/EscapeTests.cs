@@ -92,12 +92,12 @@ internal static class EscapeTests
                     "center x=236 was removed despite the stationary outline and buffer reaching x=285");
             });
         }
-        check("A canvas placement (search, ribbon drop) joins the innermost group in one undo step", () =>
+        check("Search and ribbon placements stay independent through undo and redo until dragged", () =>
         {
             var (d, c) = Empty();
             var child = AddGroup(d, Component(0), Component(145));
             var parent = AddGroup(d, Component(-75, -55), child, Component(215, 55));
-            Start(d);
+            var manager = Start(d);
 
             c.Down();
             c.ClickUp();
@@ -109,40 +109,71 @@ internal static class EscapeTests
             d.UndoServer.UndoNames.Add("Earlier edit");
             var record = d.AddWithUndo(placed);
 
-            Assert(child.ObjectIDs.Contains(placed.InstanceGuid) && !parent.ObjectIDs.Contains(placed.InstanceGuid),
-                "placement did not join the innermost group");
-            Assert(d.UndoServer.UndoNames.SequenceEqual(new[] { record.Name, "Earlier edit" }),
-                "placement and membership did not share the native Add record");
+            placed.Attributes.PerformLayout();
+            placed.Attributes.Layout = null;
+            d.Selection.Add(placed);
+            c.Down(); c.ClickUp();
+            manager.RefreshAllObjects();
+            Assert(!child.ObjectIDs.Contains(placed.InstanceGuid) && !parent.ObjectIDs.Contains(placed.InstanceGuid),
+                "placement, click or Refresh grouped the new component");
+            Assert(record.Actions.Count == 1 && d.UndoServer.UndoNames.SequenceEqual(new[] { record.Name, "Earlier edit" }),
+                "placement changed native undo history");
             record.Undo(d);
             d.RaiseUndoStateChanged(GH_UndoOperation.Undo);
             Assert(!d.Objects.Contains(placed) && !child.ObjectIDs.Contains(placed.InstanceGuid),
-                "undo did not remove both the placement and its membership");
+                "undo left the new component behind");
             record.Redo(d);
             d.RaiseUndoStateChanged(GH_UndoOperation.Redo);
-            Assert(d.Objects.Contains(placed) && child.ObjectIDs.Contains(placed.InstanceGuid),
-                "redo did not restore both the placement and its membership");
+            manager.RefreshAllObjects();
+            Assert(d.Objects.Contains(placed) && !child.ObjectIDs.Contains(placed.InstanceGuid)
+                && !parent.ObjectIDs.Contains(placed.InstanceGuid), "redo grouped the restored component");
+            Drag(c, placed, 10);
+            Assert(child.ObjectIDs.Contains(placed.InstanceGuid) && !parent.ObjectIDs.Contains(placed.InstanceGuid),
+                "the first drag inside the group did not join the innermost group");
         });
 
-        check("Refresh releases a placed component that a script then moves out", () =>
+        check("A pasted selection only groups the objects dragged to an inside destination", () =>
+        {
+            var (d, c, m, g, a, b, o) = Setup();
+            var inside = new Obj(20);
+            var outside = new Obj(30);
+            var stationary = new Obj(40);
+            d.AddBatch(inside, outside, stationary);
+            d.Selection.AddRange(new[] { inside, outside, stationary, o });
+            Drag(c, o, 10);
+            m.RefreshAllObjects();
+            Assert(g.ObjectIDs.Count == 2 && d.UndoServer.UndoCount == 0,
+                "an unrelated drag or Refresh grouped a stationary paste");
+            Drag(c, outside, 500);
+            Assert(g.ObjectIDs.Count == 2 && d.UndoServer.UndoCount == 0,
+                "dragging away from an overlap changed membership");
+            Drag(c, inside, 10);
+            Assert(g.ObjectIDs.Count == 3 && g.ObjectIDs.Contains(inside.InstanceGuid),
+                "dragging one pasted object changed the wrong memberships");
+        });
+        check("Refresh releases a dragged component that a script then moves out", () =>
         {
             var (d, c, m, g, a, b, o) = Setup();
             var placed = new Obj(30);
             d.AddWithUndo(placed);
-            Assert(g.ObjectIDs.Contains(placed.InstanceGuid), "placement did not join the group");
+            Drag(c, placed, 10);
+            Assert(g.ObjectIDs.Contains(placed.InstanceGuid), "drag did not join the group");
             placed.Move(800);
             m.RefreshAllObjects();
             Assert(!g.ObjectIDs.Contains(placed.InstanceGuid), "Refresh kept a placed component that left the group");
         });
-        check("A placement lays out a script-moved member before reconciling it", () =>
+        check("A script move pending at placement uses updated bounds on Refresh", () =>
         {
             var (d, c, m, g, a, b, o) = Setup();
             // The script moves the pivot and only expires the layout; bounds update on the next layout.
             a.Attributes.Pivot = new PointF(a.Attributes.Pivot.X + 500, a.Attributes.Pivot.Y);
             a.Attributes.Layout = () => a.Attributes.Bounds = new RectangleF(500, 0, 10, 10);
             d.AddWithUndo(Component(3000));
-            Assert(!g.ObjectIDs.Contains(a.InstanceGuid), "placement reconciled the moved member at its stale bounds");
+            Assert(g.ObjectIDs.Contains(a.InstanceGuid), "placement reconciled an unrelated move");
+            m.RefreshAllObjects();
+            Assert(!g.ObjectIDs.Contains(a.InstanceGuid), "Refresh reconciled the moved member at its stale bounds");
         });
-        check("A nested group notification does not cancel a pending placement", () =>
+        check("A nested group notification keeps native Add independent", () =>
         {
             var (d, c, m, g, a, b, o) = Setup();
             var placed = new Obj(30);
@@ -154,8 +185,8 @@ internal static class EscapeTests
                 d.Add(new GH_Group(d));
             };
             var record = d.AddWithUndo(placed);
-            Assert(nestedAdded && g.ObjectIDs.Contains(placed.InstanceGuid) && record.Actions.Count == 2,
-                "a re-entrant group addition cancelled the placement");
+            Assert(nestedAdded && !g.ObjectIDs.Contains(placed.InstanceGuid) && record.Actions.Count == 1,
+                "a re-entrant group addition triggered automatic membership");
         });
         check("An unrelated drag reconciles a script-moved child like Refresh", () =>
         {
@@ -180,11 +211,12 @@ internal static class EscapeTests
             Assert(Released(refresh: false) == Released(refresh: true),
                 "an unrelated drag and Refresh disagreed about a script-moved child");
         });
-        check("A placement reconciles pending external moves", () =>
+        check("A placement leaves pending external moves for the next drag", () =>
         {
             var (d, c, m, g, a, b, o) = Setup();
             a.Move(500);
             d.AddWithUndo(Component(3000));
+            Assert(g.ObjectIDs.Contains(a.InstanceGuid), "placement processed the pending external move");
             d.Selection.Add(o);
             Drag(c, o, 5);
             Assert(!g.ObjectIDs.Contains(a.InstanceGuid), "the placement erased a pending external move");

@@ -13,7 +13,7 @@ internal static partial class PolicyTests
 
     private static void RunAnnotations(Action<string, Action> check)
     {
-        // HopperDraw records its own undo, so placement is only noticed on mouse-up; a native Add record is noticed at once.
+        // Exercise both HopperDraw insertion and the native Grasshopper Add path.
         foreach (var native in new[] { false, true })
         {
             check($"Drawing an annotation inside a group leaves it ungrouped (native record: {native})", () =>
@@ -51,6 +51,54 @@ internal static partial class PolicyTests
                 });
             }
         }
+        check("Drawing and dragging an annotation leave pending component moves alone", () =>
+        {
+            using var f = new Fixture();
+            var part = new Obj(0);
+            var group = f.Group(part, new Obj(100));
+            f.Start();
+            part.Move(1000);
+            var drawn = new Annotation(30);
+            f.Canvas.Down();
+            f.Document.Add(drawn);
+            f.Document.Selection.Add(drawn);
+            f.Canvas.Up();
+            f.Drag(drawn, 10);
+            Assert(Holds(group, part) && !Holds(group, drawn) && f.Document.UndoServer.UndoCount == 0,
+                "an annotation gesture committed unrelated changes");
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, part), "the drawing gesture lost a pending component move");
+        });
+        check("A dragged annotation extends the outline for the next component drag", () =>
+        {
+            using var f = new Fixture();
+            var part = new Obj(0);
+            var drawn = new Annotation(60);
+            var group = f.Group(part, new Obj(30), drawn);
+            f.Start();
+            f.Drag(drawn, 150);
+            f.Drag(part, 120);
+            Assert(Holds(group, part) && Holds(group, drawn) && f.Document.UndoServer.UndoCount == 0,
+                "the next drag ignored the annotation's new position");
+        });
+        foreach (var refresh in new[] { false, true })
+        foreach (var inside in new[] { false, true })
+        check($"External movement uses the updated annotation outline (Refresh: {refresh}, member: {inside})", () =>
+        {
+            using var f = new Fixture();
+            var part = new Obj(inside ? 0 : 1000);
+            var drawn = new Annotation(60);
+            var group = f.Group(new Obj(30), drawn);
+            var other = new Obj(2000);
+            f.Document.AddBatch(part, other);
+            if (inside) group.AddObject(part.InstanceGuid);
+            f.Start();
+            f.Drag(drawn, 200);
+            part.Move(inside ? 160 : -840);
+            if (refresh) f.Manager.RefreshAllObjects(); else f.Drag(other, 10);
+            Assert(Holds(group, part) && Holds(group, drawn), "external movement ignored the new annotation position");
+        });
+
         check("GG still adds an annotation", () =>
         {
             using var f = new Fixture();

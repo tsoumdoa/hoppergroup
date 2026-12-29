@@ -301,10 +301,10 @@ class Program
             // A placement can arrive after mouse-down, with no movement snapshot.
             var added = new Obj(40);
             d.Add(added); d.Selection.Add(added); c.Up();
-            Assert(g.ObjectIDs.Contains(added.InstanceGuid) && !g.ObjectIDs.Contains(left.InstanceGuid)
+            Assert(!g.ObjectIDs.Contains(added.InstanceGuid) && !g.ObjectIDs.Contains(left.InstanceGuid)
                 && manual.ObjectIDs.SequenceEqual(new[] { left.InstanceGuid, right.InstanceGuid })
-                && m.LastChangeCount == 1 && d.UndoServer.UndoCount == 1,
-                "placement was skipped or reprocessed a stationary manually grouped component");
+                && m.LastChangeCount == 0 && d.UndoServer.UndoCount == 0,
+                "placement changed the new object or a stationary manual membership");
         });
         Check("The last remaining selected component carries its group", () =>
         {
@@ -896,12 +896,12 @@ class Program
             d.Add(added);
             d.Selection.Add(added);
             c.Up();
-            Assert(!g.ObjectIDs.Contains(a.InstanceGuid) && g.ObjectIDs.Contains(added.InstanceGuid)
+            Assert(g.ObjectIDs.Contains(a.InstanceGuid) && !g.ObjectIDs.Contains(added.InstanceGuid)
                 && g.ObjectIDs.Contains(b.InstanceGuid),
-                "placement skipped the new object or erased pending movement");
+                "mouse-up without a drag changed membership");
             m.RefreshAllObjects();
-            Assert(g.ObjectIDs.Contains(added.InstanceGuid) && !g.ObjectIDs.Contains(a.InstanceGuid)
-                && m.LastChangeCount == 0, "Refresh changed the reconciled placement");
+            Assert(!g.ObjectIDs.Contains(added.InstanceGuid) && !g.ObjectIDs.Contains(a.InstanceGuid)
+                && m.LastChangeCount == 1, "Refresh should only reconcile the earlier external move");
         });
         foreach (var multiple in new[] { false, true })
         {
@@ -950,7 +950,9 @@ class Program
             var duplicateInBatch = new Obj(5000) { InstanceGuid = first.InstanceGuid };
             d.AddBatch(fresh, duplicateOfExisting, first, duplicateInBatch);
             d.Selection.Add(fresh); d.Selection.Add(o); d.Selection.Add(first);
-            c.Down(); c.Up();
+            c.Down(); c.ClickUp();
+            Assert(g.ObjectIDs.Count == 2 && d.UndoServer.UndoCount == 0, "click grouped pasted objects");
+            c.Down(); fresh.Move(5); first.Move(5); c.Up();
             Assert(!host.ObjectIDs.Contains(o.InstanceGuid),
                 "a duplicate id replaced the existing object's added/settled state");
             Assert(host.ObjectIDs.Count == 2, $"host members: expected 2, actual {host.ObjectIDs.Count}");

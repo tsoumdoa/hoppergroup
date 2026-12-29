@@ -9,6 +9,15 @@ using Grasshopper.Kernel.Special;
 using Hopper.CanvasInput;
 using HopperGroup;
 
+namespace HopperGroup
+{
+    internal static class TestHostEvents
+    {
+        internal static event EventHandler EscapeKeyPressed;
+        internal static void Escape() => EscapeKeyPressed?.Invoke(null, EventArgs.Empty);
+    }
+}
+
 internal static class Program
 {
     private const int KeyDown = 0x100, KeyUp = 0x101, Character = 0x102;
@@ -284,6 +293,133 @@ internal static class Program
                 && !CanvasShortcutHook.HasReservedShortcut(f.Canvas, Keys.G), "reservation scanner missed exact binding");
             Assert(f.ForwardedKeys == 1 && f.Manager.ShortcutPrompt.Length == 0, "reserved navigation key was stolen");
         });
+        Check(form, "Moving focus to an editor disarms the pending group click", f =>
+        {
+            Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length > 0, "GG did not arm");
+            using var editor = new TextBox();
+            form.Controls.Add(editor);
+            Assert(editor.Focus() && f.Canvas.Focus(), "focus transfer failed");
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "GG survived an editor session");
+        });
+        Check(form, "A canvas shortcut claimed by a peer cancels GG without a second key event", f =>
+        {
+            var observed = RegisterWindowMessage("Hopper.Grasshopper.CanvasShortcut.KeyObserved.v1");
+            void Claim(Keys key) => SendMessage(f.Canvas.Handle, observed, new IntPtr((int)key), new IntPtr(0x10000 | KeyDown));
+            Tap(f.Canvas, Keys.G); Claim(Keys.D); Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "a consumed drawing key did not interrupt GG");
+            Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length > 0, "GG failed to arm");
+            Claim(Keys.Escape);
+            Assert(f.Manager.ShortcutPrompt.Length == 0 && f.Document.UndoServer.UndoCount == 0,
+                "a claimed Escape left a pending group click");
+        });
+#if HOPPERDRAW_INPUT
+        foreach (var groupLast in new[] { false, true })
+        Check(form, "HopperDraw filter shares Escape and interrupts mixed taps (Group last: " + groupLast + ")", f =>
+        {
+            if (groupLast) f.Manager.Configure(null, f.Document, false, 1, false);
+            using var draw = hopperdraw.CanvasDrawingShortcut.Register(f.Canvas);
+            if (groupLast) f.Manager.Configure(null, f.Document, true, 1, false);
+            int escapes = 0, taps = 0;
+            draw.InterruptGesture = () => taps = 0;
+            draw.Command = key =>
+            {
+                if (key == Keys.D) { taps++; return true; }
+                if (key != Keys.Escape) return false;
+                escapes++;
+                return true;
+            };
+            void Arm()
+            {
+                Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
+                Assert(f.Manager.ShortcutPrompt.Length > 0, "GG failed to arm");
+            }
+            Arm();
+            Tap(f.Canvas, Keys.Escape);
+            Assert(escapes == 1 && f.Manager.ShortcutPrompt.Length == 0 && f.Characters == 0,
+                "filtered Escape failed to cancel both plugins exactly once");
+            Arm();
+            foreach (var up in new[] { false, true })
+            {
+                var msg = Message.Create(f.Canvas.Handle, up ? KeyUp : KeyDown,
+                    new IntPtr((int)Keys.Escape), KeyData(Keys.Escape, up));
+                if (f.Canvas.PreProcessControlMessage(ref msg) != PreProcessControlState.MessageProcessed)
+                    SendMessage(msg.HWnd, msg.Msg, msg.WParam, msg.LParam);
+            }
+            Assert(escapes == 2 && f.Manager.ShortcutPrompt.Length == 0, "host preprocessing lost Escape");
+            Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.D); Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length == 0 && taps == 0, "G-D-G crossed a shortcut boundary");
+            Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length > 0, "fresh GG failed");
+            Tap(f.Canvas, Keys.D); Tap(f.Canvas, Keys.D);
+            Assert(taps == 2 && f.Manager.ShortcutPrompt.Length == 0 && f.Document.UndoServer.UndoCount == 0,
+                "switching to drawing left a pending group click or broke DD");
+            Arm();
+            draw.Command = _ => false;
+            Tap(f.Canvas, Keys.Escape);
+            Assert(f.Manager.ShortcutPrompt.Length == 0 && f.Characters == 0,
+                "idle HopperDraw blocked ordinary Escape");
+            Arm();
+            TestHostEvents.Escape();
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "a Rhino-only Escape left GG armed");
+            Arm();
+            var original = new byte[256];
+            Assert(GetKeyboardState(original), "GetKeyboardState failed");
+            var modified = (byte[])original.Clone();
+            modified[(int)Keys.ShiftKey] = 0x80;
+            try
+            {
+                Assert(SetKeyboardState(modified), "SetKeyboardState failed");
+                hopperdraw.CanvasDrawingShortcut.NotifyClaim(f.Canvas, Keys.D1);
+                Assert(f.Manager.ShortcutPrompt.Length == 0, "a modified style key left GG armed");
+            }
+            finally { SetKeyboardState(original); }
+            draw.Drawing = () => true;
+            Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "GG armed during a drawing draft");
+            draw.Drawing = () => false;
+            Arm();
+            hopperdraw.CanvasDrawingShortcut.NotifyClaim(f.Canvas, Keys.None);
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "a tool strip click left GG armed");
+        });
+#endif
+        Check(form, "A draft between clicks blocks GG until drawing stops", f =>
+        {
+            using (var active = new ActiveDrawingWindow(f.Canvas))
+            {
+                Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
+                Assert(f.Manager.ShortcutPrompt.Length == 0 && f.ForwardedKeys == 2, "GG stole a drawing click");
+            }
+            Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length > 0, "GG did not recover after drawing");
+        });
+        Check(form, "Host-only Escape disarms GG and interrupts partial gestures", f =>
+        {
+            Tap(f.Canvas, Keys.G); TestHostEvents.Escape(); Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "a partial GG survived host Escape");
+            Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length > 0, "GG failed to arm");
+            TestHostEvents.Escape();
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "host Escape left a destination armed");
+        });
+        Check(form, "A pending destination gets Escape before the host dialog", f =>
+        {
+            using var button = new Button();
+            form.Controls.Add(button);
+            var clicks = 0;
+            button.Click += (_, _) => clicks++;
+            form.CancelButton = button;
+            try
+            {
+                Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
+                Tap(f.Canvas, Keys.Escape);
+                Assert(f.Manager.ShortcutPrompt.Length == 0 && clicks == 0, "dialog intercepted pending Escape");
+                Tap(f.Canvas, Keys.Escape);
+                Assert(clicks == 1, "GG intercepted idle Escape");
+            }
+            finally { form.CancelButton = null; }
+        });
         Check(form, "Canvas Escape cancels GG and consumes its translated character", f =>
         {
             Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.Escape);
@@ -467,6 +603,18 @@ internal static class Program
             Manager.Dispose(); Canvas.Dispose(); Instances.ActiveCanvas = null;
             _form.KeyDown -= _keyHandler; _form.KeyPress -= _characterHandler;
         }
+    }
+
+    private sealed class ActiveDrawingWindow : NativeWindow, IDisposable
+    {
+        private readonly int _query = RegisterWindowMessage("Hopper.Grasshopper.CanvasShortcut.DrawingActive.v1");
+        internal ActiveDrawingWindow(Control canvas) => AssignHandle(canvas.Handle);
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == _query) message.Result = new IntPtr(1);
+            else base.WndProc(ref message);
+        }
+        public void Dispose() => ReleaseHandle();
     }
 
     // Independent plugin stand-in using the shared observation protocol, with

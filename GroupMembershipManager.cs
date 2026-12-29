@@ -31,6 +31,7 @@ namespace HopperGroup
         private readonly Func<int> _doubleClickTime;
         private long? _firstGroupTapTimestamp;
         private bool _groupKeyDown;
+        private volatile int _groupGestureVersion;
         private readonly List<GroupRegion> _groups = new List<GroupRegion>();
         private readonly Dictionary<Guid, PointF> _positionsAtMouseDown = new Dictionary<Guid, PointF>();
         private readonly Dictionary<Guid, RectangleF> _groupBoundsAtMouseDown = new Dictionary<Guid, RectangleF>();
@@ -39,6 +40,9 @@ namespace HopperGroup
         private readonly Dictionary<Guid, RectangleF> _exitBaselineBounds = new Dictionary<Guid, RectangleF>();
         private readonly Dictionary<Guid, HashSet<Guid>> _settledGroupMembers = new Dictionary<Guid, HashSet<Guid>>();
         private readonly Dictionary<Guid, PointF> _settledObjectPositions = new Dictionary<Guid, PointF>();
+        private readonly Dictionary<Guid, HashSet<Guid>> _hiddenGroupMembers = new Dictionary<Guid, HashSet<Guid>>();
+        private readonly HashSet<Guid> _movedAnnotations = new HashSet<Guid>();
+        private readonly HashSet<Guid> _newGroupIdsSinceSettled = new HashSet<Guid>();
         private readonly HashSet<Guid> _newObjectIdsSinceSettled = new HashSet<Guid>();
         // An outside drop is a placement decision too. A group can grow around
         // it during the same batch without that object ever entering the group.
@@ -48,7 +52,7 @@ namespace HopperGroup
         private readonly Dictionary<Guid, long> _pendingTargetEdits = new Dictionary<Guid, long>();
         private long _editVersion;
         private readonly Dictionary<Guid, long> _deletedPlacements = new Dictionary<Guid, long>();
-        private readonly HashSet<Guid> _settledTargets = new HashSet<Guid>();
+        private readonly Dictionary<Guid, HashSet<Guid>> _observedTargets = new Dictionary<Guid, HashSet<Guid>>();
         private readonly HashSet<Guid> _addedObjectIds = new HashSet<Guid>();
         private readonly HashSet<Guid> _shortcutObjectIds = new HashSet<Guid>();
         private readonly Queue<string> _debugLog = new Queue<string>();
@@ -57,8 +61,6 @@ namespace HopperGroup
         private GH_Canvas _canvas;
         private IDisposable _nativeShortcut;
         private GH_UndoRecord _pendingRemovalUndo;
-        private IGH_DocumentObject _pendingPlacement;
-        private GH_UndoRecord _placementUndo;
         private bool _documentSubscribed;
         private readonly HashSet<string> _reportedErrors = new HashSet<string>();
         private bool _enabled;
@@ -66,9 +68,14 @@ namespace HopperGroup
         private bool _handlingDrop;
         // Undo callbacks can replace objects between planning and applying a drop.
         private int _documentGeneration;
+        // Reuse one first-instance index within a callback. Nested document
+        // notifications invalidate it before any re-entrant processing.
+        private Dictionary<Guid, IGH_DocumentObject> _eventIndex;
+        private readonly Dictionary<Guid, RectangleF> _cachedLeafBounds = new Dictionary<Guid, RectangleF>();
         private bool _hasMouseDownSnapshot;
         private bool _hasSettledLayout;
         private Point _mouseDownLocation;
+        private PointF _mouseDownCanvasPoint;
         private int _undoCountAtMouseDown;
         private float _exitScale = GroupPlacementGeometry.DefaultExitScale;
 
@@ -113,6 +120,7 @@ namespace HopperGroup
                 ClearDragState();
                 CancelShortcut();
                 ClearSettledLayout();
+                _eventIndex = null;
                 _document = document;
             }
 
@@ -164,7 +172,7 @@ namespace HopperGroup
             // A stationary member already has an accepted home. A new outline (e.g.
             // after resizing a panel) is not a second drag. Pending moves are merged
             // into this list by ProcessObjects, including moves of grouped members.
-            ProcessObjects(GetManagedObjects(_document.Objects), refreshCache: true, expireOwner: false,
+            ProcessObjects(GetManagedObjects(), refreshCache: true, expireOwner: false,
                 selectionContext: SelectionContext.Empty, reconcileExternalMoves: true, refreshAll: true);
         }
 
@@ -227,35 +235,14 @@ namespace HopperGroup
             }
 
             if (e.Operation == GH_UndoOperation.ClearUndoStack)
+            {
+                _pendingRemovalUndo = null;
                 _deletedPlacements.Clear();
+            }
             if (e.Operation == GH_UndoOperation.RecordAdded)
             {
                 _pendingRemovalUndo = e.Record != null && e.Record.Actions.Any(action => action is GH_RemoveObjectAction)
                     ? e.Record : null;
-                var placed = _pendingPlacement;
-                _pendingPlacement = null;
-                // InstantiateNewObject only expires the layout after moving the pivot.
-                placed?.Attributes?.PerformLayout();
-                // GH_Canvas.InstantiateNewObject (search popup, ribbon drop or click, file drop)
-                // positions the object before ObjectsAdded, then records exactly this native Add.
-                if (placed != null && e.Record != null && e.Record.Actions.Count == 1
-                    && e.Record.Actions[0] is GH_AddObjectAction && e.Record.Name == "Add " + placed.Name
-                    && _document.UndoServer.UndoGuids.FirstOrDefault() == e.Record.Guid && IsCurrentCanvasDocument()
-                    && _addedObjectIds.Remove(placed.InstanceGuid) && IsManagedObject(placed)
-                    && !_document.Objects.OfType<GH_Group>().Any(group => group.ObjectIDs.Contains(placed.InstanceGuid)))
-                {
-                    // Membership edits join the native Add record, so one Undo reverts both.
-                    _placementUndo = e.Record;
-                    try
-                    {
-                        ProcessObjects(new[] { placed }, refreshCache: true, expireOwner: true,
-                            selectionContext: SelectionContext.Empty, reconcileExternalMoves: true);
-                    }
-                    finally
-                    {
-                        _placementUndo = null;
-                    }
-                }
                 return;
             }
             if (e.Operation != GH_UndoOperation.Undo && e.Operation != GH_UndoOperation.Redo)
@@ -272,6 +259,13 @@ namespace HopperGroup
                 _acceptedPlacements[id] = placedAt;
                 _deletedPlacements.Remove(id);
             }
+            foreach (var id in _newGroupIdsSinceSettled)
+            {
+                if (!_deletedPlacements.TryGetValue(id, out var edit)) continue;
+                _deletedPlacements.Remove(id);
+                if (edit == 0) _pendingTargetEdits.Remove(id);
+                else _pendingTargetEdits[id] = edit;
+            }
             ClearDragState();
             CancelShortcut();
             RebuildGroupCache();
@@ -280,6 +274,9 @@ namespace HopperGroup
             foreach (var group in _groups)
             {
                 if (!_settledGroupMembers.TryGetValue(group.Id, out var previous)) continue;
+                if (_observedTargets.TryGetValue(group.Id, out var observed)
+                    && !observed.SetEquals(group.Group.ObjectIDs))
+                    _pendingTargetEdits.Remove(group.Id);
                 var changed = new HashSet<Guid>(previous);
                 changed.SymmetricExceptWith(group.Group.ObjectIDs);
                 foreach (var id in changed)
@@ -310,6 +307,7 @@ namespace HopperGroup
             _canvas.MouseWheel += OnCanvasMouseWheel;
             _nativeShortcut = CanvasShortcutHook.Attach(_canvas, Keys.G, CanCaptureShortcut,
                 DispatchNativeShortcut, () => Guard("ShortcutReset", ResetGroupTaps));
+            if (_nativeShortcut != null) ObserveHostEscape(true);
             Log("Subscribed to active Grasshopper canvas mouse events.");
         }
 
@@ -320,6 +318,7 @@ namespace HopperGroup
             _nativeShortcut = null;
             try
             {
+                if (shortcut != null) ObserveHostEscape(false);
                 shortcut?.Dispose();
             }
             finally
@@ -344,34 +343,60 @@ namespace HopperGroup
 
         private void OnObjectsAddedCore(object sender, GH_DocObjectEventArgs e)
         {
+            _eventIndex = null;
             _documentGeneration++;
             if (!_enabled)
             {
                 return;
             }
 
-            var single = e.Objects.Count() == 1;
-            // One quiet index per batch; each rejected event object is logged below.
-            var objectsById = BuildObjectIndex(_document.Objects, logDuplicates: false);
+            // A group pasted with loose objects is part of their starting layout.
+            OnObjectsChanged(e);
+            // Timestamp earlier manual edits before accepting this insertion.
+            if (!_handlingDrop && _hasSettledLayout)
+            {
+                if (e.Objects.Any(o => o != null && o.ComponentGuid != AnnotationId))
+                    CaptureTargetEdits();
+                foreach (var group in e.Objects.OfType<GH_Group>())
+                {
+                    if (!DocumentIndex().TryGetValue(group.InstanceGuid, out var firstGroup)
+                        || !ReferenceEquals(firstGroup, group)) continue;
+                    _newGroupIdsSinceSettled.Add(group.InstanceGuid);
+                    // A pasted group may not have a visible outline until first paint.
+                    ObserveTarget(group, _editVersion + 1);
+                    // Ctrl+G explicitly places the selected objects in this parent,
+                    // even if one of its children also has a pending edit.
+                    foreach (var member in group.ObjectIDs)
+                        if (_settledObjectPositions.ContainsKey(member))
+                            _acceptedPlacements[member] = _editVersion;
+                }
+            }
+            // A single insertion needs just one lookup, without allocating a
+            // full index. Batch additions share one quiet index.
+            var objectsById = e.Objects.Skip(1).Any() ? DocumentIndex(logDuplicates: false) : _eventIndex;
             foreach (var obj in e.Objects.Where(obj => obj != null && !(obj is GH_Group)))
             {
                 // Keep only the first document object with this id (by reference).
-                if (!objectsById.TryGetValue(obj.InstanceGuid, out var first) || !ReferenceEquals(first, obj))
+                IGH_DocumentObject first;
+                if (objectsById == null)
+                    first = _document.Objects.FirstOrDefault(item => item?.InstanceGuid == obj.InstanceGuid);
+                else
+                    objectsById.TryGetValue(obj.InstanceGuid, out first);
+                if (!ReferenceEquals(first, obj))
                 {
                     Log($"Duplicate object id {obj.InstanceGuid}; keeping the first object.");
                     continue;
                 }
                 _addedObjectIds.Add(obj.InstanceGuid);
-                _acceptedPlacements.Remove(obj.InstanceGuid);
-                if (single) _pendingPlacement = obj;
+                // Creation accepts the existing links, including no group at all.
+                // A later drag can enter a group even if it starts inside it.
+                if (obj.ComponentGuid != AnnotationId) _acceptedPlacements[obj.InstanceGuid] = _editVersion;
                 if (_hasSettledLayout && IsManagedObject(obj))
                 {
                     _settledObjectPositions[obj.InstanceGuid] = GetMovementPosition(obj);
                     _newObjectIdsSinceSettled.Add(obj.InstanceGuid);
                 }
             }
-
-            OnObjectsChanged(e);
         }
 
         private void OnObjectsDeleted(object sender, GH_DocObjectEventArgs e) =>
@@ -379,6 +404,7 @@ namespace HopperGroup
 
         private void OnObjectsDeletedCore(object sender, GH_DocObjectEventArgs e)
         {
+            _eventIndex = null;
             _documentGeneration++;
             if (!_enabled)
             {
@@ -394,13 +420,20 @@ namespace HopperGroup
                 _addedObjectIds.Remove(obj.InstanceGuid);
                 _positionsAtMouseDown.Remove(obj.InstanceGuid);
                 _settledObjectPositions.Remove(obj.InstanceGuid);
+                _movedAnnotations.Remove(obj.InstanceGuid);
                 _newObjectIdsSinceSettled.Remove(obj.InstanceGuid);
                 if (_acceptedPlacements.TryGetValue(obj.InstanceGuid, out var placedAt))
                 {
                     _deletedPlacements[obj.InstanceGuid] = placedAt;
                     _acceptedPlacements.Remove(obj.InstanceGuid);
                 }
-                _settledTargets.Remove(obj.InstanceGuid);
+                if (obj is GH_Group)
+                {
+                    _newGroupIdsSinceSettled.Remove(obj.InstanceGuid);
+                    _pendingTargetEdits.TryGetValue(obj.InstanceGuid, out var edit);
+                    _deletedPlacements[obj.InstanceGuid] = edit;
+                }
+                _observedTargets.Remove(obj.InstanceGuid);
                 _pendingTargetEdits.Remove(obj.InstanceGuid);
                 selectionChanged |= _shortcutObjectIds.Remove(obj.InstanceGuid);
                 _settledGroupBounds.Remove(obj.InstanceGuid);
@@ -440,7 +473,7 @@ namespace HopperGroup
                 return 0;
             }
 
-            var objectsById = BuildObjectIndex(_document.Objects);
+            var objectsById = DocumentIndex();
             var changes = 0;
             foreach (var parent in objectsById.Values.OfType<GH_Group>())
             {
@@ -527,13 +560,45 @@ namespace HopperGroup
                 return;
             }
 
-            RebuildGroupCache();
             _positionsAtMouseDown.Clear();
-            foreach (var obj in GetManagedObjects(_document.Objects))
+            var unchanged = _hasSettledLayout;
+            int groupCount = 0;
+            foreach (var obj in DocumentIndex().Values)
             {
+                if (obj is GH_Group group)
+                {
+                    if (_hiddenGroupMembers.TryGetValue(group.InstanceGuid, out var hidden))
+                    {
+                        if (!hidden.SetEquals(group.ObjectIDs)) unchanged = false;
+                    }
+                    else groupCount++;
+                    continue;
+                }
+                if (!IsManagedObject(obj)) continue;
+                if (unchanged && (!_cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds)
+                    || bounds != obj.Attributes.Bounds)) unchanged = false;
                 // Component bounds can resize during layout without translating the
                 // object. Use its movement anchor separately from containment geometry.
                 _positionsAtMouseDown[obj.InstanceGuid] = GetMovementPosition(obj);
+            }
+
+            // Preserve the drag-start outline, including silent edits made by
+            // scripts. Stationary clicks need no global cache invalidation.
+            if (!unchanged || _positionsAtMouseDown.Count != _cachedLeafBounds.Count
+                || groupCount != _groups.Count || _groups.Any(region =>
+                    region.Nickname != region.Group.NickName || region.Border != region.Group.Border
+                    || region.CachedMembers == null || !region.CachedMembers.SetEquals(region.Group.ObjectIDs)
+                    || region.Bounds != region.Group.Attributes?.Bounds))
+            {
+                RebuildGroupCache();
+                // Keep outline inputs separate from movement history: a click
+                // can update geometry without accepting a pending external move.
+                _cachedLeafBounds.Clear();
+                var index = DocumentIndex();
+                foreach (var id in _positionsAtMouseDown.Keys)
+                    _cachedLeafBounds[id] = index[id].Attributes.Bounds;
+                foreach (var region in _groups)
+                    region.CachedMembers = new HashSet<Guid>(region.Group.ObjectIDs);
             }
 
             _groupBoundsAtMouseDown.Clear();
@@ -547,6 +612,7 @@ namespace HopperGroup
 
             _hasMouseDownSnapshot = true;
             _mouseDownLocation = e.Location;
+            _mouseDownCanvasPoint = _canvas.Viewport.UnprojectPoint(e.Location);
             _undoCountAtMouseDown = _document.UndoServer.UndoCount;
             Log("Frozen group cache at drag start.");
         }
@@ -566,14 +632,14 @@ namespace HopperGroup
                 var point = _canvas.Viewport.UnprojectPoint(e.Location);
                 // Explicit clicks include [lock] groups, independent of what GH
                 // selected (a component, the outline, or nothing at all).
-                var objectsById = BuildObjectIndex(_document.Objects);
+                var objectsById = DocumentIndex();
                 var candidates = objectsById.Values.OfType<GH_Group>()
                     .Where(group => !_shortcutObjectIds.Contains(group.InstanceGuid));
                 var target = FindShortcutTarget(candidates, point, objectsById);
                 if (target != null && _hasMouseDownSnapshot
                     && Math.Abs(e.Location.X - _mouseDownLocation.X) <= 3
                     && Math.Abs(e.Location.Y - _mouseDownLocation.Y) <= 3
-                    && GetManagedObjects(_document.Objects).All(obj =>
+                    && GetManagedObjects().All(obj =>
                         _positionsAtMouseDown.TryGetValue(obj.InstanceGuid, out var position)
                         && position == GetMovementPosition(obj)))
                 {
@@ -586,51 +652,57 @@ namespace HopperGroup
                 _owner?.ScheduleOutputRefresh();
             }
 
+            // Auto-pan may move the canvas beneath a stationary pointer.
+            if (!_hasMouseDownSnapshot || (e.Location == _mouseDownLocation
+                && _canvas.Viewport.UnprojectPoint(e.Location) == _mouseDownCanvasPoint))
+            {
+                ClearDragState();
+                return;
+            }
+
             var selection = _document.SelectedObjects();
             var selectedIds = new HashSet<Guid>(selection.Select(obj => obj.InstanceGuid));
-            var managedObjects = GetManagedObjects(_document.Objects);
+            var managedObjects = GetManagedObjects();
             var movedObjects = managedObjects
-                .Where(obj => _hasMouseDownSnapshot
-                    && _positionsAtMouseDown.TryGetValue(obj.InstanceGuid, out var previous)
+                .Where(obj => _positionsAtMouseDown.TryGetValue(obj.InstanceGuid, out var previous)
                     && previous != GetMovementPosition(obj))
                 .ToList();
             var selectedGroups = new HashSet<Guid>(selection.OfType<GH_Group>().Select(group => group.InstanceGuid));
-            var groupMoved = _hasMouseDownSnapshot && e.Location != _mouseDownLocation
-                && selectedGroups.Count > 0 && movedObjects.Count == 0
+            var groupMoved = selectedGroups.Count > 0 && movedObjects.Count == 0
                 && _groups.Any(group => selectedGroups.Contains(group.Id)
                     && _groupBoundsAtMouseDown.TryGetValue(group.Id, out var previous)
                     && GetCurrentGroupBounds(group.Group) != previous);
             var selectionContext = CreateSelectionContext(movedObjects, selectedIds, selectedGroups);
-            // A placement alone cannot carry a group or replace manual membership.
-            // Only new, ungrouped selections need processing without actual movement.
+            // Drawing or adjusting an annotation must not commit unrelated moves
+            // into HopperDraw's undo step. Whole groups still move as a unit.
+            if (!groupMoved && !selectionContext.HasCarriedGroups && !movedObjects.Any(IsPlaceable))
+            {
+                // The next drag must count these annotations as stationary content
+                // at their new anchors, without settling any pending component moves.
+                foreach (var annotation in movedObjects)
+                {
+                    _settledObjectPositions[annotation.InstanceGuid] = GetMovementPosition(annotation);
+                    _movedAnnotations.Add(annotation.InstanceGuid);
+                }
+                ClearDragState();
+                return;
+            }
+
             var movedIds = new HashSet<Guid>(movedObjects.Select(obj => obj.InstanceGuid));
-            var groupedIds = new HashSet<Guid>(_document.Objects.OfType<GH_Group>()
-                .SelectMany(group => group.ObjectIDs));
-            var objectsToProcess = managedObjects
-                .Where(obj => movedIds.Contains(obj.InstanceGuid)
-                    || (_addedObjectIds.Contains(obj.InstanceGuid) && selectedIds.Contains(obj.InstanceGuid)
-                        && !groupedIds.Contains(obj.InstanceGuid)))
-                .ToList();
-            var nativeDragWasRecorded = _hasMouseDownSnapshot
-                && _document.UndoServer.UndoCount == _undoCountAtMouseDown + 1
+            var nativeDragWasRecorded = _document.UndoServer.UndoCount == _undoCountAtMouseDown + 1
                 && _document.UndoServer.UndoNames.FirstOrDefault() == NativeDragUndoName;
-            var pendingExternalIds = new HashSet<Guid>(managedObjects
+            var pendingExternalIds = new HashSet<Guid>(ExternalMoveCandidates(managedObjects)
                 .Where(obj => _settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
                     && settled != (_positionsAtMouseDown.TryGetValue(obj.InstanceGuid, out var atMouseDown)
                         ? atMouseDown
                         : GetMovementPosition(obj)))
                 .Select(obj => obj.InstanceGuid));
-            var externalSnapshot = pendingExternalIds.Count > 0 && _hasMouseDownSnapshot
+            var externalSnapshot = pendingExternalIds.Count > 0
                 ? new MovementSnapshot(_positionsAtMouseDown, _groupBoundsAtMouseDown, _blobFootprintsAtMouseDown)
                 : null;
             ClearDragState();
 
-            if (objectsToProcess.Count == 0 && !groupMoved)
-            {
-                return;
-            }
-
-            ProcessObjects(objectsToProcess, refreshCache: groupMoved, expireOwner: true,
+            ProcessObjects(movedObjects, refreshCache: groupMoved, expireOwner: true,
                 selectionContext: selectionContext, mergeWithNativeDrag: nativeDragWasRecorded,
                 reconcileExternalMoves: pendingExternalIds.Count > 0, externalObjectIds: pendingExternalIds,
                 externalSnapshot: externalSnapshot, gestureMovedIds: movedIds);
@@ -644,6 +716,8 @@ namespace HopperGroup
             if (_nativeShortcut != null && e.KeyCode != Keys.Escape) return;
             HandleShortcutKeyDown(e);
         }
+
+        partial void ObserveHostEscape(bool subscribe);
 
         private bool CanCaptureShortcut(Keys key)
         {
@@ -720,6 +794,7 @@ namespace HopperGroup
             e.SuppressKeyPress = true;
             if (_groupKeyDown) return;
             _groupKeyDown = true;
+            _groupGestureVersion++;
             var timestamp = _shortcutTimestamp();
             if (!_firstGroupTapTimestamp.HasValue
                 || (timestamp - _firstGroupTapTimestamp.Value) * 1000.0 / Stopwatch.Frequency
@@ -774,7 +849,7 @@ namespace HopperGroup
             var client = _canvas.PointToClient(Control.MousePosition);
             if (!_canvas.ClientRectangle.Contains(client)) return null;
             return FindShortcutTarget(candidates, _canvas.Viewport.UnprojectPoint(client),
-                BuildObjectIndex(_document.Objects))?.Group;
+                DocumentIndex())?.Group;
         }
 
         // Explicit shortcuts choose the smallest hit region, including locked groups.
@@ -802,7 +877,10 @@ namespace HopperGroup
 
         private void OnCanvasLostFocusCore(object sender, EventArgs e)
         {
-            ResetGroupTaps();
+            ClearDragState();
+            var pending = _shortcutObjectIds.Count > 0;
+            CancelShortcut(pending ? "Add to group cancelled: canvas lost focus" : null);
+            if (pending) _owner?.ScheduleOutputRefresh();
         }
 
         private void OnCanvasMouseWheel(object sender, MouseEventArgs e) =>
@@ -813,6 +891,7 @@ namespace HopperGroup
 
         private void OnCanvasDocumentChangedCore(object sender, GH_CanvasDocumentChangedEventArgs e)
         {
+            ClearDragState();
             CancelShortcut(_shortcutObjectIds.Count > 0
                 ? "Add to group cancelled: active document changed" : null);
             _owner?.ScheduleOutputRefresh();
@@ -834,19 +913,27 @@ namespace HopperGroup
 
         private void AddShortcutSelection(GH_Group target)
         {
-            var objectsById = BuildObjectIndex(_document.Objects);
+            var objectsById = DocumentIndex();
             var recordedGroups = new HashSet<Guid>();
             var changes = 0;
+            // A previously empty child can acquire members without a document
+            // notification, before it has appeared in the visible region cache.
+            var observedAt = _editVersion + 1;
+            foreach (var group in objectsById.Values.OfType<GH_Group>()) ObserveTarget(group, observedAt);
+            var existing = new HashSet<Guid>(target.ObjectIDs);
             foreach (var id in _shortcutObjectIds)
             {
                 if (!objectsById.TryGetValue(id, out var obj) || obj == target || obj == _owner
                     || (obj is GH_Group child && GroupContainsDescendant(child, target.InstanceGuid, objectsById))
-                    || target.ObjectIDs.Contains(id))
+                    || existing.Contains(id))
                 {
                     continue;
                 }
                 RecordGroupUndo(target, recordedGroups);
                 target.AddObject(id);
+                if (IsPlaceable(obj)) _acceptedPlacements[id] = _editVersion;
+                if (_newObjectIdsSinceSettled.Remove(id) && IsManagedObject(obj))
+                    _settledObjectPositions[id] = GetMovementPosition(obj);
                 changes++;
             }
             _shortcutObjectIds.Clear();
@@ -899,7 +986,6 @@ namespace HopperGroup
             _groupBoundsAtMouseDown.Clear();
             _blobFootprintsAtMouseDown.Clear();
             _addedObjectIds.Clear();
-            _pendingPlacement = null;
             _hasMouseDownSnapshot = false;
             _undoCountAtMouseDown = 0;
         }
@@ -910,48 +996,79 @@ namespace HopperGroup
             _settledGroupBounds.Clear();
             _settledGroupMembers.Clear();
             _settledObjectPositions.Clear();
+            _cachedLeafBounds.Clear();
+            _hiddenGroupMembers.Clear();
+            _movedAnnotations.Clear();
+            _newGroupIdsSinceSettled.Clear();
             _newObjectIdsSinceSettled.Clear();
             _acceptedPlacements.Clear();
             _deletedPlacements.Clear();
             _pendingTargetEdits.Clear();
             _editVersion = 0;
-            _settledTargets.Clear();
+            _observedTargets.Clear();
             _hasSettledLayout = false;
         }
 
         private void CaptureTargetEdits()
         {
-            // Compare against the last settled membership before the plan writes
-            // its own changes. Automatic growth must never reopen an outside drop.
-            foreach (var region in _groups)
+            // Observe each edit once, even across multiple insertions. Keep the
+            // settled geometry separate so pending translations are preserved.
+            // Edits first seen together have no reliable ordering. Give them
+            // one timestamp so group iteration order cannot override a manual link.
+            var observedAt = _editVersion + 1;
+            foreach (var region in _groups) ObserveTarget(region.Group, observedAt);
+        }
+
+        private void ObserveTarget(GH_Group group, long observedAt)
+        {
+            var id = group.InstanceGuid;
+            if (IsAutoLocked(group))
             {
-                if (IsAutoLocked(region.Group)) _pendingTargetEdits.Remove(region.Id);
-                else if (!_settledTargets.Contains(region.Id)
-                    || !_settledGroupMembers.TryGetValue(region.Id, out var members)
-                    || !members.SetEquals(region.Group.ObjectIDs))
-                    _pendingTargetEdits[region.Id] = ++_editVersion;
+                _pendingTargetEdits.Remove(id);
+                _observedTargets.Remove(id);
+                return;
             }
+            if (_observedTargets.TryGetValue(id, out var previous) && previous.SetEquals(group.ObjectIDs)) return;
+            var members = new HashSet<Guid>(group.ObjectIDs);
+            _observedTargets[id] = members;
+            _editVersion = observedAt;
+            if (previous == null || !members.IsSubsetOf(previous))
+                _pendingTargetEdits[id] = observedAt;
+            if (previous == null) return;
+            // Native additions and removals both establish an explicit placement.
+            // The previous set may also be the settled geometry snapshot.
+            var changed = new HashSet<Guid>(previous);
+            changed.SymmetricExceptWith(members);
+            foreach (var member in changed)
+                if (_settledObjectPositions.ContainsKey(member))
+                    _acceptedPlacements[member] = observedAt;
         }
 
         private void RememberSettledLayout(bool preserveExitBaselines = false, SelectionContext carried = null)
         {
             UpdateExitBaselines(!preserveExitBaselines, carried);
-            _settledTargets.Clear();
+            _observedTargets.Clear();
             _settledGroupBounds.Clear();
             _settledGroupMembers.Clear();
             foreach (var group in _groups)
             {
                 _settledGroupBounds[group.Id] = group.Bounds;
-                if (!IsAutoLocked(group.Group)) _settledTargets.Add(group.Id);
                 _settledGroupMembers[group.Id] = new HashSet<Guid>(group.Group.ObjectIDs);
+                group.CachedMembers = _settledGroupMembers[group.Id];
+                if (!IsAutoLocked(group.Group)) _observedTargets[group.Id] = _settledGroupMembers[group.Id];
             }
 
             _settledObjectPositions.Clear();
-            foreach (var obj in GetManagedObjects(_document.Objects))
+            _cachedLeafBounds.Clear();
+            foreach (var obj in DocumentIndex().Values)
             {
+                if (!IsManagedObject(obj)) continue;
                 _settledObjectPositions[obj.InstanceGuid] = GetMovementPosition(obj);
+                _cachedLeafBounds[obj.InstanceGuid] = obj.Attributes.Bounds;
             }
 
+            _movedAnnotations.Clear();
+            _newGroupIdsSinceSettled.Clear();
             _newObjectIdsSinceSettled.Clear();
             _hasSettledLayout = true;
         }
@@ -980,16 +1097,19 @@ namespace HopperGroup
             }
         }
 
-        private void RestoreSettledGroupCache(SelectionContext externalContext)
+        private void RestoreSettledGroupCache(SelectionContext externalContext, MovementSnapshot snapshot)
         {
             _groups.Clear();
-            var objectsById = BuildObjectIndex(_document.Objects);
+            var objectsById = DocumentIndex();
             var boundsById = new Dictionary<Guid, RectangleF>();
             var changedGroups = new HashSet<Guid>();
+            // A parent can precede its pasted descendants in document order.
+            if (_newGroupIdsSinceSettled.Count > 0 || _movedAnnotations.Count > 0)
+                foreach (var group in objectsById.Values.OfType<GH_Group>()) group.ExpireCaches();
             foreach (var group in objectsById.Values.OfType<GH_Group>())
             {
                 var bounds = GetSettledGroupBounds(group, objectsById, boundsById, changedGroups,
-                    new HashSet<Guid>(), externalContext);
+                    new HashSet<Guid>(), externalContext, snapshot);
                 if (bounds.Width > 0f && bounds.Height > 0f)
                 {
                     _groups.Add(new GroupRegion(group, bounds));
@@ -1001,20 +1121,26 @@ namespace HopperGroup
 
         private RectangleF GetSettledGroupBounds(GH_Group group,
             Dictionary<Guid, IGH_DocumentObject> objectsById, Dictionary<Guid, RectangleF> boundsById,
-            HashSet<Guid> changedGroups, HashSet<Guid> visiting, SelectionContext externalContext)
+            HashSet<Guid> changedGroups, HashSet<Guid> visiting, SelectionContext externalContext, MovementSnapshot snapshot)
         {
             var id = group.InstanceGuid;
             if (boundsById.TryGetValue(id, out var cached))
             {
                 return cached;
             }
+            // A group can contain both pasted and previously settled members.
+            // Rebuild its initial outline from the appropriate anchor for each.
+            var newGroup = _newGroupIdsSinceSettled.Contains(id);
             if (!visiting.Add(id))
             {
                 return RectangleF.Empty;
             }
 
             _settledGroupMembers.TryGetValue(id, out var previousMembers);
-            var changed = previousMembers == null || !previousMembers.SetEquals(group.ObjectIDs);
+            // Reconstruct affected outlines using the annotation's updated anchor
+            // while retaining settled positions for pending component moves.
+            var changed = newGroup || previousMembers == null || !previousMembers.SetEquals(group.ObjectIDs)
+                || (_movedAnnotations.Count > 0 && _movedAnnotations.Overlaps(group.ObjectIDs));
             RectangleF? currentContent = null;
             RectangleF? settledContent = null;
             foreach (var memberId in group.ObjectIDs)
@@ -1029,11 +1155,21 @@ namespace HopperGroup
                 if (member is GH_Group childGroup)
                 {
                     var childBounds = GetSettledGroupBounds(childGroup, objectsById, boundsById,
-                        changedGroups, visiting, externalContext);
+                        changedGroups, visiting, externalContext, snapshot);
                     changed |= changedGroups.Contains(memberId);
                     if (previousMembers != null && previousMembers.Contains(memberId))
                     {
                         settled = childBounds;
+                    }
+                }
+                else if (newGroup && _newObjectIdsSinceSettled.Contains(memberId))
+                {
+                    // Insertion coordinates can precede the paste offset. Use the
+                    // final position, frozen at mouse-down for an active drag.
+                    if (snapshot != null && snapshot.ObjectPositions.TryGetValue(memberId, out var pasted))
+                    {
+                        var now = GetMovementPosition(member);
+                        settled.Offset(pasted.X - now.X, pasted.Y - now.Y);
                     }
                 }
                 // For a new member, use its add-time position only when the whole group
@@ -1095,7 +1231,7 @@ namespace HopperGroup
 
         private SelectionContext CreateExternalMovementContext(HashSet<Guid> eligibleIds, MovementSnapshot snapshot)
         {
-            var objectsById = BuildObjectIndex(_document.Objects);
+            var objectsById = DocumentIndex();
             var translations = new Dictionary<Guid, PointF?>();
             var carriedIds = new HashSet<Guid>();
             foreach (var group in _document.Objects.OfType<GH_Group>())
@@ -1179,6 +1315,23 @@ namespace HopperGroup
             return translation;
         }
 
+        // Paste and duplicate can set a final pivot after ObjectsAdded. Until the
+        // first settled layout, only a subsequent canvas drag should place those
+        // objects. Keep grouped additions in the translation checks for carries.
+        private IEnumerable<IGH_DocumentObject> ExternalMoveCandidates(List<IGH_DocumentObject> objects)
+        {
+            if (_newObjectIdsSinceSettled.Count == 0) return objects;
+            var grouped = new HashSet<Guid>();
+            foreach (var region in _groups)
+            {
+                if (_newGroupIdsSinceSettled.Contains(region.Id)) continue;
+                foreach (var id in region.Group.ObjectIDs)
+                    if (_newObjectIdsSinceSettled.Contains(id)) grouped.Add(id);
+            }
+            return objects.Where(obj => !_newObjectIdsSinceSettled.Contains(obj.InstanceGuid)
+                || grouped.Contains(obj.InstanceGuid));
+        }
+
         private void ProcessObjects(IList<IGH_DocumentObject> objects, bool refreshCache, bool expireOwner,
             SelectionContext selectionContext, bool mergeWithNativeDrag = false, bool reconcileExternalMoves = false,
             HashSet<Guid> externalObjectIds = null, MovementSnapshot externalSnapshot = null,
@@ -1201,11 +1354,14 @@ namespace HopperGroup
                 var priorMoves = new HashSet<Guid>();
                 if (reconcileExternalMoves && _hasSettledLayout)
                 {
-                    var pending = GetManagedObjects(_document.Objects)
-                        .Where(obj => (externalObjectIds != null && externalObjectIds.Contains(obj.InstanceGuid))
-                            || (_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var previous)
-                                && previous != GetMovementPosition(obj)))
-                        .ToList();
+                    // Mouse-up already identified external moves against the
+                    // pre-drag snapshot. A Refresh has no such gesture snapshot.
+                    var pending = externalObjectIds != null
+                        ? externalObjectIds.Select(id => DocumentIndex()[id]).ToList()
+                        : ExternalMoveCandidates(GetManagedObjects())
+                            .Where(obj => _settledObjectPositions.TryGetValue(obj.InstanceGuid, out var previous)
+                                && previous != GetMovementPosition(obj))
+                            .ToList();
 
                     if (pending.Count > 0)
                     {
@@ -1215,7 +1371,7 @@ namespace HopperGroup
                         processedIds.UnionWith(movedIds);
                         var external = CreateExternalMovementContext(externalObjectIds ?? movedIds, externalSnapshot);
                         priorMoves.UnionWith(externalObjectIds ?? movedIds);
-                        RestoreSettledGroupCache(external);
+                        RestoreSettledGroupCache(external, externalSnapshot);
                         if (externalSnapshot != null)
                         {
                             // A prior translation establishes the starting outline for
@@ -1251,7 +1407,7 @@ namespace HopperGroup
                 {
                     if (attempt > 3) throw new InvalidOperationException("Document kept changing during undo recording.");
                     var generation = _documentGeneration;
-                    var index = BuildObjectIndex(_document.Objects);
+                    var index = DocumentIndex();
                     var plan = new MembershipPlan(index, before, _groups, exitReferences, _exitScale, movedIds, carried, destinations);
                     // Reconcile earlier moves first, without writing to the host.
                     // A later placement or drag sees the outline left by that move.
@@ -1259,7 +1415,9 @@ namespace HopperGroup
                     {
                         foreach (var id in priorMoves)
                         {
-                            if (gestureMovedIds?.Contains(id) == true) continue;
+                            // A new manual member can help establish a whole-group
+                            // translation, but its insertion offset cannot reparent it.
+                            if (gestureMovedIds?.Contains(id) == true || _newObjectIdsSinceSettled.Contains(id)) continue;
                             if (index.TryGetValue(id, out var obj) && IsPlaceable(obj))
                                 plan.PlaceComponent(obj, carried);
                         }
@@ -1299,7 +1457,8 @@ namespace HopperGroup
                 foreach (var id in processedIds)
                 {
                     if (!_settledObjectPositions.ContainsKey(id)) continue;
-                    _acceptedPlacements[id] = _editVersion;
+                    if (DocumentIndex().TryGetValue(id, out var processed) && processed.ComponentGuid != AnnotationId)
+                        _acceptedPlacements[id] = _editVersion;
                     _deletedPlacements.Remove(id);
                 }
                 if (refreshAll) _pendingTargetEdits.Clear();
@@ -1333,13 +1492,14 @@ namespace HopperGroup
         private void RebuildGroupCache()
         {
             _groups.Clear();
+            _hiddenGroupMembers.Clear();
 
             if (_document == null)
             {
                 return;
             }
 
-            var groups = BuildObjectIndex(_document.Objects).Values.OfType<GH_Group>().ToList();
+            var groups = DocumentIndex().Values.OfType<GH_Group>().ToList();
             foreach (var group in groups) group.ExpireCaches();
 
             foreach (var group in groups)
@@ -1350,6 +1510,7 @@ namespace HopperGroup
                 {
                     _groups.Add(region);
                 }
+                else _hiddenGroupMembers[group.InstanceGuid] = new HashSet<Guid>(group.ObjectIDs);
             }
 
             _groups.Sort((left, right) => left.Area.CompareTo(right.Area));
@@ -1401,7 +1562,7 @@ namespace HopperGroup
             }
 
             var movedIds = new HashSet<Guid>(movedObjects.Select(obj => obj.InstanceGuid));
-            var objectsById = BuildObjectIndex(_document.Objects);
+            var objectsById = DocumentIndex();
             var carriedGroupIds = new HashSet<Guid>();
 
             // A selected group whose entire contents moved is carried by Grasshopper.
@@ -1431,9 +1592,11 @@ namespace HopperGroup
 
             // Dragging a title moves the leaves without selecting them. Check each
             // ancestor independently, including wrappers above the selected title.
+            var affected = new HashSet<Guid>(movedIds);
+            IncludeContainingGroups(affected);
             foreach (var group in _groups)
             {
-                if (!carriedGroupIds.Contains(group.Id)
+                if (affected.Contains(group.Id) && !carriedGroupIds.Contains(group.Id)
                     && MovesTogether(group.Group, selectedIds, movedIds, objectsById))
                 {
                     carriedGroupIds.Add(group.Id);
@@ -1587,6 +1750,37 @@ namespace HopperGroup
             }
         }
 
+        // Walk all parent links once, including shared children, hidden groups
+        // and cycles. Only nested links need storing: direct leaf hits seed
+        // the queue, and unrelated leaf memberships are never materialized.
+        private void IncludeContainingGroups(HashSet<Guid> affected)
+        {
+            if (affected.Count == 0) return;
+            var index = DocumentIndex();
+            var parents = new Dictionary<Guid, List<Guid>>();
+            foreach (var group in index.Values.OfType<GH_Group>())
+            {
+                foreach (var id in group.ObjectIDs)
+                {
+                    if (affected.Contains(id)) affected.Add(group.InstanceGuid);
+                    else if (index.TryGetValue(id, out var member) && member is GH_Group)
+                    {
+                        if (!parents.TryGetValue(id, out var list))
+                            parents[id] = list = new List<Guid>();
+                        list.Add(group.InstanceGuid);
+                    }
+                }
+            }
+            if (parents.Count == 0) return;
+            var pending = new Stack<Guid>(affected);
+            while (pending.Count > 0)
+            {
+                if (!parents.TryGetValue(pending.Pop(), out var list)) continue;
+                foreach (var parent in list)
+                    if (affected.Add(parent)) pending.Push(parent);
+            }
+        }
+
         // Keep the last established outline, including the moving member's original
         // area. Partial drags never grow it: repeated nudges and one long drag share
         // an exit boundary, and distant members can move inward or sideways safely.
@@ -1595,18 +1789,25 @@ namespace HopperGroup
         // when the group has shrunk since the reference was taken.
         private void UpdateExitBaselines(bool reset, SelectionContext carried = null)
         {
+            if (reset)
+            {
+                _exitBaselineBounds.Clear();
+                foreach (var group in _groups) _exitBaselineBounds[group.Id] = group.Bounds;
+                return;
+            }
+
             var currentIds = new HashSet<Guid>(_groups.Select(group => group.Id));
             foreach (var id in _exitBaselineBounds.Keys.Where(id => !currentIds.Contains(id)).ToList())
                 _exitBaselineBounds.Remove(id);
 
-            var changedIds = _groups.Where(group => !_settledGroupMembers.TryGetValue(group.Id, out var members)
-                || !members.SetEquals(group.Group.ObjectIDs)).Select(group => group.Id).ToList();
-            var objectsById = BuildObjectIndex(_document.Objects);
+            var changedIds = new HashSet<Guid>(_groups.Where(group => !_settledGroupMembers.TryGetValue(group.Id, out var members)
+                || !members.SetEquals(group.Group.ObjectIDs)).Select(group => group.Id));
+            IncludeContainingGroups(changedIds);
             foreach (var group in _groups)
             {
-                if (reset || !_exitBaselineBounds.ContainsKey(group.Id)
+                if (!_exitBaselineBounds.ContainsKey(group.Id)
                     || (carried != null && carried.IsCarriedGroup(group.Id))
-                    || changedIds.Any(id => id == group.Id || GroupContainsDescendant(group.Group, id, objectsById)))
+                    || changedIds.Contains(group.Id))
                     _exitBaselineBounds[group.Id] = group.Bounds;
             }
         }
@@ -1628,9 +1829,12 @@ namespace HopperGroup
         private static bool HasChildGroup(GH_Group group, Dictionary<Guid, IGH_DocumentObject> objectsById) =>
             group.ObjectIDs.Any(id => objectsById.TryGetValue(id, out var member) && member is GH_Group);
 
-        private List<IGH_DocumentObject> GetManagedObjects(IEnumerable<IGH_DocumentObject> objects)
+        private Dictionary<Guid, IGH_DocumentObject> DocumentIndex(bool logDuplicates = true) =>
+            _eventIndex ?? (_eventIndex = BuildObjectIndex(_document.Objects, logDuplicates));
+
+        private List<IGH_DocumentObject> GetManagedObjects()
         {
-            return BuildObjectIndex(objects).Values
+            return DocumentIndex().Values
                 .Where(IsManagedObject)
                 .ToList();
         }
@@ -1663,10 +1867,7 @@ namespace HopperGroup
                 return;
             }
 
-            if (_placementUndo != null)
-                _placementUndo.AddAction(new GH_GenericObjectAction(group));
-            else
-                _document.UndoUtil.RecordGenericObjectEvent("HopperGroup membership", group);
+            _document.UndoUtil.RecordGenericObjectEvent("HopperGroup membership", group);
         }
 
         internal void Guard(string where, Action action)
@@ -1690,6 +1891,10 @@ namespace HopperGroup
                 ReportError(where, error);
                 try { _owner?.ScheduleOutputRefresh(); }
                 catch (Exception refreshError) { ReportError("Error output refresh", refreshError); }
+            }
+            finally
+            {
+                _eventIndex = null;
             }
         }
 
@@ -1768,12 +1973,17 @@ namespace HopperGroup
             public GroupRegion(GH_Group group, RectangleF bounds)
             {
                 Group = group;
+                Nickname = group.NickName;
+                Border = group.Border;
                 Id = group.InstanceGuid;
                 Bounds = bounds;
                 Area = GroupPlacementGeometry.Area(bounds);
             }
 
             public GH_Group Group { get; }
+            public string Nickname { get; }
+            public GH_GroupBorder Border { get; }
+            public HashSet<Guid> CachedMembers { get; set; }
             public Guid Id { get; }
             public RectangleF Bounds { get; }
             public float Area { get; }

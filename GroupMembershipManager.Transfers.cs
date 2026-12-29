@@ -167,7 +167,12 @@ namespace HopperGroup
             public void RefreshComponent(IGH_DocumentObject obj, SelectionContext motion,
                 Dictionary<Guid, long> edits, long? placedAt)
             {
-                bool Edited(Guid id) => edits.TryGetValue(id, out var version) && version > placedAt.GetValueOrDefault();
+                IEnumerable<GroupRegion> EditedTargets()
+                {
+                    foreach (var edit in edits)
+                        if (edit.Value > placedAt.GetValueOrDefault() && _before.TryGetValue(edit.Key, out var region))
+                            yield return region;
+                }
 
                 // Refresh may descend into a manually edited child. A stationary
                 // member cannot exit because of a stale baseline or a layout resize.
@@ -177,8 +182,7 @@ namespace HopperGroup
                     var parents = _parents[obj.InstanceGuid].ToList();
                     if (parents.Any(g => IsAutoLocked(g.Group) || motion.IsCarriedGroup(g.Id))) return;
                     var center = GroupPlacementGeometry.Center(obj.Attributes.Bounds);
-                    var child = Innermost(_landing.Values.Where(g => Edited(g.Id)
-                        && !IsAutoLocked(g.Group) && g.Bounds.Contains(center)
+                    var child = Innermost(EditedTargets().Select(g => _landing[g.Id]).Where(g => !IsAutoLocked(g.Group) && g.Bounds.Contains(center)
                         && parents.All(parent => Ancestors(g.Id).Contains(parent.Id))));
                     if (child != null)
                     {
@@ -191,7 +195,7 @@ namespace HopperGroup
                 // A previously accepted outside drop may enter a new, unlocked or
                 // manually edited group, never an unchanged group elsewhere.
                 if (!placedAt.HasValue) PlaceComponent(obj, motion);
-                else if (edits.Count > 0) Place(obj.InstanceGuid, obj.Attributes.Bounds, false, motion, Edited);
+                else if (edits.Count > 0) Place(obj.InstanceGuid, obj.Attributes.Bounds, false, motion, EditedTargets());
             }
 
             public void PlaceGroups(SelectionContext native, bool prior, MovementSnapshot snapshot = null)
@@ -209,7 +213,7 @@ namespace HopperGroup
             }
 
             private void Place(Guid id, RectangleF box, bool isGroup, SelectionContext motion,
-                Func<Guid, bool> eligible = null)
+                IEnumerable<GroupRegion> eligible = null)
             {
                 var center = GroupPlacementGeometry.Center(box);
                 bool Fits(RectangleF region) => isGroup
@@ -252,7 +256,7 @@ namespace HopperGroup
                     }
 
                     var hits = new List<GroupRegion>();
-                    foreach (var group in _before.Values)
+                    foreach (var group in eligible ?? _before.Values)
                     {
                         if (group.Id == id || IsAutoLocked(group.Group) || current.Contains(group)) continue;
                         var moving = _destinations.IsCarriedGroup(group.Id);
@@ -265,7 +269,6 @@ namespace HopperGroup
                         // it a destination or keep the item in its branch.
                         if (current.Count > 0 && Ancestors(id).Contains(group.Id)
                             && !Fits(Reference(group))) continue;
-                        if (eligible != null && !eligible(group.Id)) continue;
                         if (isGroup && (motion.IsCarriedGroup(group.Id)
                             || Ancestors(group.Id).Contains(id)
                             || Ancestors(group.Id).Any(motion.IsCarriedGroup))) continue;

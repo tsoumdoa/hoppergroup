@@ -17,4 +17,14 @@
     <Compile Include="../../DocumentSessionRegistry.cs" Link="DocumentSessionRegistry.cs" />
     <Compile Include="../HopperGroup.RegressionTests/HostDoubles.cs" Link="HostDoubles.cs" />
   </ItemGroup>
+  <!-- Opt in to cross-repo checks without a production assembly dependency. -->
+  <PropertyGroup Condition="'$(HopperDrawRoot)' != ''">
+    <DefineConstants>$(DefineConstants);HOPPERDRAW_INPUT</DefineConstants>
+    <NoWarn>$(NoWarn);CS0649</NoWarn>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(HopperDrawRoot)' != ''">
+    <Compile Include="$(HopperDrawRoot)/Utilities/CanvasDrawingShortcut.cs" Link="Draw/CanvasDrawingShortcut.cs" />
+    <Compile Include="$(HopperDrawRoot)/Utilities/AnnotationMenuKeys.cs" Link="Draw/AnnotationMenuKeys.cs" />
+    <Compile Include="$(HopperDrawRoot)/Utilities/AnnotationPalette.cs" Link="Draw/AnnotationPalette.cs" />
+  </ItemGroup>
 </Project>
