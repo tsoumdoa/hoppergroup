@@ -53,10 +53,13 @@ namespace HopperGroup
 {
     internal sealed partial class GroupMembershipManager
     {
+        private bool _hostEscapeSubscribed;
+
         partial void ObserveHostEscape(bool subscribe)
         {
             if (subscribe) _canvas.PreviewKeyDown += PreviewEscape;
             else _canvas.PreviewKeyDown -= PreviewEscape;
+            if (subscribe == _hostEscapeSubscribed) return;
             try
             {
 #if !REAL_WINFORMS
@@ -64,6 +67,7 @@ namespace HopperGroup
 #endif
                 if (subscribe) HostEvents.EscapeKeyPressed += OnHostEscape;
                 else HostEvents.EscapeKeyPressed -= OnHostEscape;
+                _hostEscapeSubscribed = subscribe;
             }
             catch (Exception ex) { ReportError("Host Escape", ex); }
         }

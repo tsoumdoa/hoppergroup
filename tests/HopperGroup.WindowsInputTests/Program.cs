@@ -361,7 +361,7 @@ internal static class Program
             Assert(f.Manager.ShortcutPrompt.Length == 0 && f.Characters == 0,
                 "idle HopperDraw blocked ordinary Escape");
             Arm();
-            hopperdraw.CanvasDrawingShortcut.NotifyClaim(f.Canvas, Keys.Escape);
+            TestHostEvents.Escape();
             Assert(f.Manager.ShortcutPrompt.Length == 0, "a Rhino-only Escape left GG armed");
             Arm();
             var original = new byte[256];

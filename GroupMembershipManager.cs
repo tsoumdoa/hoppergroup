@@ -555,7 +555,11 @@ namespace HopperGroup
             int groupCount = 0;
             foreach (var obj in DocumentIndex().Values)
             {
-                if (obj is GH_Group) { groupCount++; continue; }
+                if (obj is GH_Group group)
+                {
+                    if (group.ObjectIDs.Count > 0) groupCount++;
+                    continue;
+                }
                 if (!IsManagedObject(obj)) continue;
                 if (unchanged && (!_cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds)
                     || bounds != obj.Attributes.Bounds)) unchanged = false;
@@ -895,6 +899,8 @@ namespace HopperGroup
             var objectsById = DocumentIndex();
             var recordedGroups = new HashSet<Guid>();
             var changes = 0;
+            // Date pending child edits before accepting the explicit destination.
+            CaptureTargetEdits();
             var existing = new HashSet<Guid>(target.ObjectIDs);
             foreach (var id in _shortcutObjectIds)
             {
@@ -906,6 +912,7 @@ namespace HopperGroup
                 }
                 RecordGroupUndo(target, recordedGroups);
                 target.AddObject(id);
+                if (IsPlaceable(obj)) _acceptedPlacements[id] = _editVersion;
                 if (_newObjectIdsSinceSettled.Remove(id) && IsManagedObject(obj))
                     _settledObjectPositions[id] = GetMovementPosition(obj);
                 changes++;
@@ -1061,7 +1068,7 @@ namespace HopperGroup
             }
         }
 
-        private void RestoreSettledGroupCache(SelectionContext externalContext)
+        private void RestoreSettledGroupCache(SelectionContext externalContext, MovementSnapshot snapshot)
         {
             _groups.Clear();
             var objectsById = DocumentIndex();
@@ -1070,7 +1077,7 @@ namespace HopperGroup
             foreach (var group in objectsById.Values.OfType<GH_Group>())
             {
                 var bounds = GetSettledGroupBounds(group, objectsById, boundsById, changedGroups,
-                    new HashSet<Guid>(), externalContext);
+                    new HashSet<Guid>(), externalContext, snapshot);
                 if (bounds.Width > 0f && bounds.Height > 0f)
                 {
                     _groups.Add(new GroupRegion(group, bounds));
@@ -1082,12 +1089,20 @@ namespace HopperGroup
 
         private RectangleF GetSettledGroupBounds(GH_Group group,
             Dictionary<Guid, IGH_DocumentObject> objectsById, Dictionary<Guid, RectangleF> boundsById,
-            HashSet<Guid> changedGroups, HashSet<Guid> visiting, SelectionContext externalContext)
+            HashSet<Guid> changedGroups, HashSet<Guid> visiting, SelectionContext externalContext, MovementSnapshot snapshot)
         {
             var id = group.InstanceGuid;
             if (boundsById.TryGetValue(id, out var cached))
             {
                 return cached;
+            }
+            // An insertion-time outline predates the paste offset. Use the final
+            // position, frozen before the current drag if one is in progress.
+            if (_newGroupIdsSinceSettled.Contains(id))
+            {
+                changedGroups.Add(id);
+                return boundsById[id] = snapshot != null && snapshot.GroupBounds.TryGetValue(id, out var start)
+                    ? start : GetCurrentGroupBounds(group);
             }
             if (!visiting.Add(id))
             {
@@ -1110,7 +1125,7 @@ namespace HopperGroup
                 if (member is GH_Group childGroup)
                 {
                     var childBounds = GetSettledGroupBounds(childGroup, objectsById, boundsById,
-                        changedGroups, visiting, externalContext);
+                        changedGroups, visiting, externalContext, snapshot);
                     changed |= changedGroups.Contains(memberId);
                     if (previousMembers != null && previousMembers.Contains(memberId))
                     {
@@ -1316,7 +1331,7 @@ namespace HopperGroup
                         processedIds.UnionWith(movedIds);
                         var external = CreateExternalMovementContext(externalObjectIds ?? movedIds, externalSnapshot);
                         priorMoves.UnionWith(externalObjectIds ?? movedIds);
-                        RestoreSettledGroupCache(external);
+                        RestoreSettledGroupCache(external, externalSnapshot);
                         if (externalSnapshot != null)
                         {
                             // A prior translation establishes the starting outline for

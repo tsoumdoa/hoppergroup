@@ -51,6 +51,39 @@ internal static partial class PolicyTests
             });
         }
 
+        foreach (var mode in new[] { "old", "current", "drag" })
+        check($"Pending moves use the final pasted outline ({mode})", () =>
+        {
+            using var f = new Fixture();
+            var other = new Obj(2000);
+            f.Document.Add(other);
+            f.Start();
+            var a = new Obj(-200); var b = new Obj(-100);
+            var copy = new GH_Group(f.Document);
+            copy.AddObject(a.InstanceGuid); copy.AddObject(b.InstanceGuid);
+            f.Document.AddBatch(a, b, copy);
+            a.Move(500); b.Move(500);
+            other.Move(mode == "old" ? -2150 : mode == "current" ? -1650 : 20);
+            if (mode == "drag") f.Drag(a, 5); else f.Manager.RefreshAllObjects();
+            Assert(Holds(copy, a) && Holds(copy, b) && Holds(copy, other) == (mode == "current"),
+                "a pending move restored the pre-paste outline");
+        });
+
+        check("GG into a parent takes precedence over earlier child edits", () =>
+        {
+            using var f = new Fixture();
+            var child = f.Group(new Obj(450), new Obj(550));
+            var parent = f.Group(new Obj(0), child, new Obj(1000));
+            var extra = new Obj(470); var part = new Obj(500);
+            f.Document.Add(extra); f.Document.Add(part);
+            f.Start();
+            child.AddObject(extra.InstanceGuid);
+            f.Document.Selection.Add(parent); f.Document.Selection.Add(part);
+            f.Canvas.GG();
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(parent, part) && !Holds(child, part), "an earlier child edit overrode GG");
+        });
+
         check("Auto-pan can end a drag at the original screen pixel", () =>
         {
             using var f = new Fixture();

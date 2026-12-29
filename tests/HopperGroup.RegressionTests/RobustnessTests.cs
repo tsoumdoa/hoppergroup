@@ -129,6 +129,7 @@ internal static class RobustnessTests
         {
             using var f = new Fixture();
             f.Group.CacheBounds = true;
+            f.Document.Add(new GH_Group(f.Document));
             f.Add();
             void Click() { f.Canvas.Down(); f.Canvas.ClickUp(); }
             var initial = f.Group.CacheExpirations;
