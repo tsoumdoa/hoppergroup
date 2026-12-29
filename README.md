@@ -6,8 +6,8 @@ aectooling by tomoS
 
 ## Features
 
-- Adds moved or newly placed objects to the innermost Grasshopper group whose visual boundary contains the object center.
-- An object placed from canvas search, the component ribbon, or an image or file dropped as an Image Sampler or Read File component joins its group immediately, in the same Undo step as the placement. Pasted objects, inserted clusters and inserted definitions join when they are next moved, or on Refresh.
+- New objects stay independent even when placed over a group. This includes search, ribbon and file drops, paste, duplication and inserted definitions. Existing links in a pasted selection are preserved.
+- Drag the object and release it with its center inside a group to join the innermost eligible group. You can start and finish inside the same group. Clicking, dragging another object or refreshing an unchanged layout leaves the new object alone.
 - Protects components and groups from unrelated overlaps until they clear the exit buffer. They can still enter a nested child or move to a sibling after leaving the source outline.
 - Prefers the nearest enclosing ancestor and its descendants when a member leaves a nested group. A locked or moving group that still holds the member prevents duplicate placement.
 - Keeps every group in a chain together when all its contents move together, whether you drag a title or the components. Automatic transfers keep at least one visible member in each previously visible group.
@@ -16,9 +16,10 @@ aectooling by tomoS
 - With the canvas focused, select exactly one group plus one or more non-group objects and tap `G` twice to add those objects to that group immediately, in one Undo step. Existing members are skipped; a selection already in the group reports `Already in 'Name'`. This explicit command also works with `[lock]` groups.
 - With two or more groups selected (for example a component, a group to nest, and the destination group), hover the destination group and tap `G` twice: the innermost selected group under the cursor receives everything else selected, in one Undo step.
 - For other selections (no group, only one group, or two or more groups with no selected group under the cursor), tap `G` twice, then click anywhere inside the destination group (including a component or empty space). The innermost group under the cursor receives the captured selection. A group-only selection can be nested this way. Press `Esc` to cancel. All GG flows use the larger of 650 ms and the system double-click interval and show feedback such as `Last: +3 â†’ 'Inputs'`.
+- With both plugins updated, one canvas Escape cancels a pending GG destination and steps back one level in HopperDraw. Starting a drawing shortcut or leaving the canvas for a text field also cancels the pending destination. Mixed taps such as G, D, G do not activate GG.
 - Provides manual refresh and optional debug logging.
 - Groups with `[lock]` anywhere in their nickname (case-insensitive) opt out: drag, placement, nested-group handling, deletion promotion, and Refresh never edit their membership. They are skipped as automatic destinations, so the next eligible containing group is used, or none. Explicit GG additions can still target them.
-- HopperDraw annotations never join or leave a group automatically, whether drawn, dragged or refreshed. Add them with `Ctrl+G` or GG; they then move with their group, and stay in it until removed by hand.
+- HopperDraw annotations never join or leave a group automatically, whether drawn, dragged or refreshed. Moving an independent annotation leaves pending component moves alone. Add them with `Ctrl+G` or GG; they then move with their group, and stay in it until removed by hand.
 - Marks cached group regions dirty when groups are created or deleted.
 
 ## Compatibility
@@ -147,7 +148,7 @@ If a split move would remove every visible member with no replacement, the least
 
 Component movement is tracked using pivots, so resizing labels or other layout changes do not count as component drags. Scribbles retain center-based movement tracking because their corner pivots change when rotating in place. Matching movement offsets allow one canvas unit of layout rounding. When the group itself is selected, this also preserves members whose movement rounds to zero during a small group drag. Empty nested groups and members without usable canvas bounds do not prevent the tracked members from carrying their group. Containment and exit distances still use the visible bounds and object centers described above.
 
-Moves made outside a canvas drag, such as keyboard or script repositioning, are reconciled on the next manual `Refresh` or actual canvas move/drop. Groups whose members all translate together keep their membership. Clicking without moving anything leaves pending moves untouched.
+For objects with an established layout, moves made outside a canvas drag, such as keyboard or script repositioning, are reconciled on the next manual `Refresh` or component or group drag. Before the first layout snapshot after insertion, a loose object’s final position is treated as part of insertion. Groups whose members all translate together keep their membership. Clicking without moving anything leaves pending moves untouched.
 
 When an external group move is followed by a member drag, the drag uses the group's translated boundary at mouse-down. Individual members can still leave that boundary. Completed Undo and Redo operations reset the stored layout so later movement or Refresh preserves the restored memberships.
 
@@ -157,7 +158,7 @@ Manual additions and removals update the boundaries used for pending external mo
 
 GG adds direct membership without removing any existing membership. Selecting a parent group and a component already in its nested child adds the component directly to the parent as well; the child and its membership stay intact. Instant GG and click-destination GG share this behaviour and the same membership Undo action.
 
-When a new object is manually grouped before the next Refresh or canvas drop, that membership uses its current position unless every member of the group moved together. Clicking a newly grouped selection preserves its manual memberships even over overlapping groups. New ungrouped objects still join the group at their placement point. Refresh after a manual addition establishes the boundary for later individual moves.
+When a new object is manually grouped before the next Refresh or canvas drop, that membership uses its current position unless every member of the group moved together. Clicking a newly grouped selection preserves its manual memberships even over overlapping groups. Refresh after a manual addition establishes the boundary for later individual moves.
 
 Run the isolated membership regression checks with the .NET 10 SDK:
 
@@ -175,6 +176,12 @@ Run the Windows input checks with the .NET 10 SDK on Windows:
 
 ```powershell
 dotnet run --project tests/HopperGroup.WindowsInputTests -c Release
+```
+
+To exercise HopperDraw’s production Windows input hook in both installation orders, run the following from this repository with HopperDraw checked out beside it.
+
+```powershell
+dotnet run --project tests/HopperGroup.WindowsInputTests -c Release "-p:HopperDrawRoot=$((Resolve-Path ../HopperDraw).Path)"
 ```
 
 These checks compile the production manager and native hook against real WinForms controls and a simulated GH document. They exercise queued keyboard messages, `TranslateMessage`, editor `KeyPreview` forwarding, text typing, focus, physical repeat, handle recreation, multiple component ownership, and coexistence with another canvas shortcut hook in both installation orders. A live Rhino/Grasshopper smoke test is still needed for the host's native interactions and plugin integration.

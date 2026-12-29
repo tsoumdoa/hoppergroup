@@ -125,6 +125,32 @@ internal static class RobustnessTests
             finally { Instances.InvalidateError = null; }
         });
 
+        check("Idle clicks reuse outlines while movement, resize and border edits invalidate them", () =>
+        {
+            using var f = new Fixture();
+            f.Group.CacheBounds = true;
+            f.Add();
+            void Click() { f.Canvas.Down(); f.Canvas.ClickUp(); }
+            var initial = f.Group.CacheExpirations;
+            Click(); Click();
+            Assert(f.Group.CacheExpirations == initial, "stationary clicks expired cached group bounds");
+            f.B.Move(50);
+            Click();
+            Assert(f.Group.Attributes.Bounds.Right == 130, "an external move left the old group outline");
+            var moved = f.Group.CacheExpirations;
+            Click();
+            Assert(moved == f.Group.CacheExpirations, "a pending move invalidated the same outline twice");
+            var bounds = f.B.Attributes.Bounds;
+            bounds.Width += 20;
+            f.B.Attributes.Bounds = bounds;
+            Click();
+            Assert(f.Group.Attributes.Bounds.Right == 150, "same-pivot resize left stale bounds");
+            f.Group.Border = GH_GroupBorder.Blob;
+            f.Group.BlobPadding = (10, 10, 30, 10);
+            Click();
+            Assert(f.Group.Attributes.Bounds.Right == 170, "a border change left stale bounds");
+        });
+
         check("Duplicate object and group ids keep the first object and clear the drag snapshot", () =>
         {
             using var f = new Fixture();

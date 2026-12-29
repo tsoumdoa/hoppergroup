@@ -238,7 +238,7 @@ internal static partial class PolicyTests
             f.Canvas.Down(); x.Move(500); y.Move(500); f.Canvas.Up();
             Assert(Holds(source, x) && Holds(source, y), "empty child changed the majority calculation");
         });
-        check("Undoing an unrelated placement keeps pasted objects eligible for Refresh", () =>
+        check("Undoing an unrelated placement keeps pasted objects independent", () =>
         {
             using var f = new Fixture();
             var group = f.Group(new Obj(0), new Obj(60));
@@ -249,7 +249,66 @@ internal static partial class PolicyTests
             add.Undo(f.Document);
             f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
             f.Manager.RefreshAllObjects();
-            Assert(Holds(group, pasted) && f.Manager.LastChangeCount == 1, "Undo swallowed a pending paste");
+            Assert(!Holds(group, pasted) && f.Manager.LastChangeCount == 0, "Undo grouped a stationary paste");
+            f.Drag(pasted, 5);
+            Assert(Holds(group, pasted), "Undo prevented a later drag from joining");
+        });
+        check("Pasting a group preserves its links without capturing a loose neighbor", () =>
+        {
+            using var f = new Fixture();
+            f.Start();
+            var a = new Obj(0); var b = new Obj(100); var loose = new Obj(50);
+            var group = new GH_Group(f.Document);
+            group.AddObject(a.InstanceGuid);
+            group.AddObject(b.InstanceGuid);
+            f.Document.AddBatch(a, b, group, loose);
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(group, a) && Holds(group, b) && !Holds(group, loose),
+                "Refresh changed the pasted memberships");
+            f.Drag(loose, 10);
+            Assert(Holds(group, loose), "a subsequent drag missed the pasted group");
+        });
+        foreach (var switchDocument in new[] { false, true })
+        {
+            check($"A click or interrupted gesture cannot place a component (switch document: {switchDocument})", () =>
+            {
+                using var f = new Fixture();
+                var group = f.Group(new Obj(0), new Obj(100));
+                f.Start();
+                var incoming = new Obj(30);
+                f.Document.Add(incoming);
+                f.Canvas.Down();
+                incoming.Move(5);
+                if (switchDocument)
+                {
+                    f.Canvas.ChangeDocument(new GH_Document());
+                    f.Canvas.ChangeDocument(f.Document);
+                    f.Canvas.Up();
+                }
+                else f.Canvas.ClickUp();
+                Assert(!Holds(group, incoming), "a stale gesture or same-point click counted as a drag");
+                f.Drag(incoming, 10);
+                Assert(Holds(group, incoming), "the next drag was ignored");
+            });
+        }
+        check("Finishing a duplicate after insertion does not count as a drag", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(100));
+            var other = new Obj(1000);
+            f.Document.Add(other);
+            f.Start();
+            f.Canvas.Down();
+            var copy = new Obj(500);
+            f.Document.Add(copy);
+            copy.Move(-450);
+            f.Document.Selection.Add(copy);
+            f.Canvas.Up();
+            f.Drag(other, 20);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, copy), "a delayed insertion pivot became an external move");
+            f.Drag(copy, 10);
+            Assert(Holds(group, copy), "a later drag inside the same group was ignored");
         });
         check("Unlocking a destination makes it eligible for a stationary outside object on Refresh", () =>
         {

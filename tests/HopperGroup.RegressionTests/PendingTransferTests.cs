@@ -1,11 +1,120 @@
 using System;
+using System.Drawing;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Special;
+using Grasshopper.Kernel.Undo.Actions;
 
 internal static partial class PolicyTests
 {
     private static void RunPendingTransfers(Action<string, Action> check)
     {
+        foreach (var refresh in new[] { false, true })
+        {
+            check($"A paste offset cannot nest an intact copied group (Refresh: {refresh})", () =>
+            {
+                using var f = new Fixture();
+                var target = f.Group(new Obj(0, -100), new Obj(1000, 100));
+                var other = new Obj(2000);
+                f.Document.Add(other);
+                f.Start();
+                var a = new Obj(-200); var b = new Obj(-100);
+                var copy = new GH_Group(f.Document);
+                copy.AddObject(a.InstanceGuid); copy.AddObject(b.InstanceGuid);
+                f.Document.AddBatch(a, b, copy);
+                a.Move(500); b.Move(500);
+                if (refresh) f.Manager.RefreshAllObjects(); else f.Drag(other, 10);
+                Assert(!Holds(target, copy) && Holds(copy, a) && Holds(copy, b)
+                    && target.ObjectIDs.Count == 2 && f.Document.UndoServer.UndoCount == 0,
+                    "a paste offset became a group transfer");
+                f.Document.Selection.Add(copy);
+                f.Canvas.Down(); a.Move(10); b.Move(10); f.Canvas.Up();
+                Assert(Holds(target, copy), "the next intentional group drag failed to nest the copy");
+            });
+
+            check($"GG overrides a delayed paste offset over a child (Refresh: {refresh})", () =>
+            {
+                using var f = new Fixture();
+                var child = f.Group(new Obj(450), new Obj(550));
+                var parent = f.Group(new Obj(0, -100), child, new Obj(1000, 100));
+                var other = new Obj(2000);
+                f.Document.Add(other);
+                f.Start();
+                var copy = new Obj(0);
+                f.Document.Add(copy); copy.Move(500);
+                f.Document.Selection.Add(parent); f.Document.Selection.Add(copy);
+                f.Canvas.GG();
+                Assert(Holds(parent, copy), "GG did not add to the chosen parent");
+                f.Document.Selection.Clear();
+                if (refresh) f.Manager.RefreshAllObjects(); else f.Drag(other, 10);
+                Assert(Holds(parent, copy) && !Holds(child, copy), "the paste offset overrode GG");
+            });
+        }
+
+        check("Undoing deletion of a group does not make it a new Refresh destination", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(100));
+            f.Start();
+            var loose = new Obj(40);
+            f.Document.Add(loose);
+            var deletion = f.Document.DeleteWithUndo("Delete", group);
+            deletion.Undo(f.Document);
+            f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, loose), "Refresh captured a component under the restored group");
+        });
+
+        check("Undoing GG discards its pending target edit even after an intervening addition", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(100));
+            var extra = new Obj(80);
+            f.Document.Add(extra);
+            f.Start();
+            var loose = new Obj(40);
+            f.Document.Add(loose);
+            var beforeGG = new GH_GenericObjectAction(group);
+            f.Document.Selection.Add(group); f.Document.Selection.Add(extra);
+            f.Canvas.GG();
+            Assert(Holds(group, extra), "GG did not edit the target");
+            var insertion = f.Document.AddWithUndo(new Obj(2000));
+            insertion.Undo(f.Document);
+            f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
+            beforeGG.Undo(f.Document);
+            f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, loose) && !Holds(group, extra), "Refresh replayed an undone edit");
+        });
+
+        check("Refresh respects a manual removal and nearby independent components", () =>
+        {
+            using var f = new Fixture();
+            var removed = new Obj(50);
+            var group = f.Group(new Obj(0), removed, new Obj(100));
+            f.Start();
+            var loose = new Obj(40);
+            f.Document.Add(loose);
+            group.RemoveObject(removed.InstanceGuid);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, removed) && !Holds(group, loose), "Refresh treated removal as an invitation to join");
+        });
+
+        check("A pasted group with delayed bounds cannot capture a loose neighbor in its batch", () =>
+        {
+            using var f = new Fixture();
+            f.Start();
+            var a = new Obj(0); var b = new Obj(100); var loose = new Obj(50);
+            var group = new GH_Group(f.Document);
+            group.AddObject(a.InstanceGuid); group.AddObject(b.InstanceGuid);
+            var left = a.Attributes.Bounds; var right = b.Attributes.Bounds;
+            a.Attributes.Bounds = b.Attributes.Bounds = RectangleF.Empty;
+            f.Document.AddBatch(a, b, group, loose);
+            a.Attributes.Bounds = left; b.Attributes.Bounds = right;
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, loose) && Holds(group, a) && Holds(group, b),
+                "late layout was mistaken for group creation");
+        });
+
         foreach (var edit in new[] { "create", "unlock", "expand" })
         {
             check($"Refresh remembers a group after {edit} and unrelated gestures", () =>
@@ -33,6 +142,35 @@ internal static partial class PolicyTests
                 Assert(Holds(target, outside), "Refresh forgot the pending group edit");
                 f.Manager.RefreshAllObjects();
                 Assert(f.Manager.LastChangeCount == 0, "Refresh applied the same edit twice");
+            });
+        }
+
+        foreach (var edit in new[] { "GG", "unlock" })
+        {
+            check($"Refresh dates {edit} before the next insertion without dropping earlier edits", () =>
+            {
+                using var f = new Fixture();
+                var target = f.Group(new Obj(0), new Obj(100));
+                if (edit == "unlock") target.NickName = "[lock]";
+                var extra = new Obj(80);
+                var other = new Obj(1000);
+                f.Document.Add(extra); f.Document.Add(other);
+                f.Start();
+                var earlier = new Obj(30); var later = new Obj(50);
+                f.Document.AddWithUndo(earlier);
+                if (edit == "unlock") target.NickName = "Inputs";
+                else
+                {
+                    f.Document.Selection.Add(target); f.Document.Selection.Add(extra);
+                    f.Canvas.GG();
+                    f.Document.Selection.Clear();
+                    Assert(Holds(target, extra), "GG failed to edit the target");
+                }
+                f.Document.AddWithUndo(later);
+                f.Drag(other, 10);
+                f.Manager.RefreshAllObjects();
+                Assert(Holds(target, earlier) && !Holds(target, later),
+                    "Refresh treated an earlier manual edit as a new edit after insertion");
             });
         }
 
@@ -82,7 +220,7 @@ internal static partial class PolicyTests
             });
         }
 
-        check("Undo restores an accepted outside placement without swallowing an unplaced paste", () =>
+        check("Undo preserves both an outside drop and a stationary paste", () =>
         {
             using var f = new Fixture();
             var edge = new Obj(60); var outside = new Obj(100);
@@ -102,8 +240,8 @@ internal static partial class PolicyTests
             deletion.Undo(f.Document);
             f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
             f.Manager.RefreshAllObjects();
-            Assert(!Holds(group, outside) && Holds(group, pasted) && f.Manager.LastChangeCount == 1,
-                "Undo lost an accepted placement or suppressed an unrelated paste");
+            Assert(!Holds(group, outside) && !Holds(group, pasted) && f.Manager.LastChangeCount == 0,
+                "Undo reconsidered a stationary object");
         });
 
         foreach (var nested in new[] { false, true })
