@@ -8,6 +8,14 @@ using Grasshopper.Kernel.Undo;
 using Grasshopper.Kernel.Undo.Actions;
 using HopperGroup;
 
+namespace HopperFormat
+{
+    internal sealed class FormatUndoRecord : GH_UndoRecord
+    {
+        public Guid[] HopperLayoutObjectIds { get; set; }
+    }
+}
+
 // Contracts with the other Hopper plugins and with files saved by older versions.
 internal static partial class PolicyTests
 {
@@ -17,7 +25,10 @@ internal static partial class PolicyTests
     {
         var actions = moves.Select(move => (IGH_UndoAction)new GH_PivotAction(move.obj)).ToArray();
         foreach (var (obj, dx) in moves) obj.Move(dx);
-        f.Document.Record(label, actions);
+        f.Document.RecordLayout(new HopperFormat.FormatUndoRecord
+        {
+            Name = label, HopperLayoutObjectIds = moves.Select(move => move.obj.InstanceGuid).ToArray()
+        }, actions);
     }
 
     // An unrelated drag and Refresh both reconcile moves made outside the canvas.
@@ -28,6 +39,42 @@ internal static partial class PolicyTests
 
     private static void RunCompatibility(Action<string, Action> check)
     {
+        check("Membership Undo and Redo after saving dirty only Group's own records", () =>
+        {
+            using var f = new Fixture();
+            var moved = new Obj(20);
+            var group = f.Group(new Obj(0), moved);
+            f.Start();
+            f.Drag(moved, 800);
+            Assert(!Holds(group, moved), "member failed to exit");
+            var action = f.Document.UndoUtil.LastAction;
+            f.Document.IsModified = false;
+            action.Undo(f.Document);
+            Assert(Holds(group, moved) && f.Document.IsModified, "Undo after save left restored membership clean");
+            f.Document.IsModified = false;
+            action.Redo(f.Document);
+            Assert(!Holds(group, moved) && f.Document.IsModified, "Redo after save left removed membership clean");
+            f.Document.IsModified = false;
+            f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
+            Assert(!f.Document.IsModified, "unrelated native Undo dirtied the document");
+        });
+        foreach (var refresh in new[] { false, true })
+        foreach (var sameGroup in new[] { false, true })
+        check($"Scoped Format keeps unrelated exits pending (Refresh: {refresh}, same group: {sameGroup})", () =>
+        {
+            using var f = new Fixture();
+            var moved = new Obj(20); var formatted = new Obj(40); var other = new Obj(3000);
+            var group = sameGroup ? f.Group(new Obj(0), moved, formatted) : f.Group(new Obj(0), moved);
+            var target = sameGroup ? group : f.Group(new Obj(80), formatted);
+            f.Document.Add(other);
+            f.Start();
+            f.Document.Record("Script", new GH_PivotAction(moved));
+            moved.Move(-800);
+            Format(f, "layout", (formatted, 400));
+            Assert(Holds(group, moved), "Format prematurely changed unrelated membership");
+            Reconcile(f, other, refresh);
+            Assert(!Holds(group, moved) && Holds(target, formatted), "Format swallowed a pending exit or lost a formatted member");
+        });
         foreach (var label in new[] { "Format selection", "Renamed in a later version", "整列", "Drag", null })
         foreach (var refresh in new[] { false, true })
         check($"A recorded layout keeps members it moved past the old exit boundary (label: {label ?? "none"}, Refresh: {refresh})", () =>

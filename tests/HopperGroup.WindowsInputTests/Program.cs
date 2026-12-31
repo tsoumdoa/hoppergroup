@@ -361,7 +361,7 @@ internal static class Program
             Assert(f.Manager.ShortcutPrompt.Length == 0 && f.Characters == 0,
                 "idle HopperDraw blocked ordinary Escape");
             Arm();
-            TestHostEvents.Escape();
+            TestHostEvents.Escape(); Application.DoEvents();
             Assert(f.Manager.ShortcutPrompt.Length == 0, "a Rhino-only Escape left GG armed");
             Arm();
             var original = new byte[256];
@@ -419,11 +419,11 @@ internal static class Program
         });
         Check(form, "Host-only Escape disarms GG and interrupts partial gestures", f =>
         {
-            Tap(f.Canvas, Keys.G); TestHostEvents.Escape(); Tap(f.Canvas, Keys.G);
+            Tap(f.Canvas, Keys.G); TestHostEvents.Escape(); Application.DoEvents(); Tap(f.Canvas, Keys.G);
             Assert(f.Manager.ShortcutPrompt.Length == 0, "a partial GG survived host Escape");
             Tap(f.Canvas, Keys.G);
             Assert(f.Manager.ShortcutPrompt.Length > 0, "GG failed to arm");
-            TestHostEvents.Escape();
+            TestHostEvents.Escape(); Application.DoEvents();
             Assert(f.Manager.ShortcutPrompt.Length == 0, "host Escape left a destination armed");
         });
         Check(form, "A pending destination gets Escape before the host dialog", f =>
@@ -450,24 +450,35 @@ internal static class Program
                 "Escape failed to cancel or escaped to the editor");
         });
         foreach (var groupLast in new[] { false, true })
-        Check(form, "Escape cancels both Group and a peer canvas subscriber (Group last: " + groupLast + ")", f =>
+        foreach (var host in new[] { "none", "before", "after" })
+        Check(form, $"Escape has one owner (Group last: {groupLast}, host: {host})", f =>
         {
             if (groupLast) f.Manager.Configure(null, f.Document, false, 1, false);
             var cancelled = false;
             KeyEventHandler peerEscape = (_, e) =>
             {
-                if (e.KeyCode != Keys.Escape) return;
+                if (e.KeyCode != Keys.Escape || e.Handled || cancelled) return;
                 cancelled = true; e.Handled = true; e.SuppressKeyPress = true;
+            };
+            KeyEventHandler hostAfter = (_, e) =>
+            {
+                if (host == "after" && e.KeyCode == Keys.Escape) TestHostEvents.Escape();
             };
             f.Canvas.KeyDown += peerEscape;
             try
             {
                 if (groupLast) f.Manager.Configure(null, f.Document, true, 1, false);
-                Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.Escape);
-                Assert(cancelled && f.Manager.ShortcutPrompt.Length == 0 && f.Characters == 0,
-                    "one shortcut owner consumed Escape before the other could cancel");
+                Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
+                f.Canvas.KeyDown += hostAfter;
+                QueueTap(f.Canvas, Keys.Escape);
+                if (host == "before") TestHostEvents.Escape();
+                Application.DoEvents();
+                Assert(cancelled == groupLast && (f.Manager.ShortcutPrompt.Length > 0) == groupLast && f.Characters == 0,
+                    "Escape cancelled two operations or the wrong owner");
+                Tap(f.Canvas, Keys.Escape);
+                Assert(cancelled && f.Manager.ShortcutPrompt.Length == 0, "second Escape failed to cancel the remaining operation");
             }
-            finally { f.Canvas.KeyDown -= peerEscape; }
+            finally { f.Canvas.KeyDown -= peerEscape; f.Canvas.KeyDown -= hostAfter; }
         });
         Check(form, "Preprocessed native menu commands interrupt GG through their key release", f =>
         {

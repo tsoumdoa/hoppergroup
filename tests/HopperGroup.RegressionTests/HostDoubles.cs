@@ -222,10 +222,12 @@ namespace Grasshopper.Kernel
         // The host raises UndoStateChanged synchronously while recording; tests hook
         // that moment here to mutate the document mid-pass.
         public Action<string, GH_Group> Recorded;
-        public void RecordGenericObjectEvent(string name, GH_Group group)
+        public Undo.Actions.GH_GenericObjectAction LastAction;
+        public void RecordEvent(string name, Undo.Actions.GH_GenericObjectAction action)
         {
+            LastAction = action;
             s.UndoNames.Insert(0, name);
-            Recorded?.Invoke(name, group);
+            Recorded?.Invoke(name, action.Group);
         }
         public void MergeRecords(int n)
         {
@@ -253,6 +255,7 @@ namespace Grasshopper.Kernel
             else callback(this);
         }
         public bool IsModified;
+        public void Modified() => IsModified = true;
         public event EventHandler<GH_DocObjectEventArgs> ObjectsAdded, ObjectsDeleted;
         public event EventHandler<GH_DocUndoEventArgs> UndoStateChanged;
         public int HandlerCount => (ObjectsAdded?.GetInvocationList().Length ?? 0)
@@ -276,6 +279,11 @@ namespace Grasshopper.Kernel
         public void Record(string name, params Grasshopper.Kernel.Undo.IGH_UndoAction[] actions)
         {
             var record = new Grasshopper.Kernel.Undo.GH_UndoRecord { Name = name };
+            RecordLayout(record, actions);
+        }
+        public void RecordLayout(Grasshopper.Kernel.Undo.GH_UndoRecord record, params Grasshopper.Kernel.Undo.IGH_UndoAction[] actions)
+        {
+            var name = record.Name;
             record.Actions.AddRange(actions);
             UndoServer.UndoRecords.Insert(0, record);
             UndoServer.UndoNames.Insert(0, name);
@@ -401,7 +409,9 @@ namespace Grasshopper.Kernel.Undo.Actions
             this.group = group;
             members = new(group.ObjectIDs);
         }
-        public void Undo(GH_Document document)
+        public GH_Group Group => group;
+        public void Undo(GH_Document document) => Internal_Undo(document);
+        protected virtual void Internal_Undo(GH_Document document)
         {
             var current = new List<Guid>(group.ObjectIDs);
             group.ObjectIDs.Clear();

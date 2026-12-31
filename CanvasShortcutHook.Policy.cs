@@ -54,9 +54,21 @@ namespace HopperGroup
     internal sealed partial class GroupMembershipManager
     {
         private bool _hostEscapeSubscribed;
+        private volatile bool _peerClaimedEscape;
+
+        partial void PeerClaimedEscape()
+        {
+            // Invalidate earlier host notifications and ignore later ones in
+            // the same dispatch. A subsequent Rhino-only Escape must still work.
+            _groupGestureVersion++;
+            _peerClaimedEscape = true;
+            try { _canvas.BeginInvoke(new Action(() => _peerClaimedEscape = false)); }
+            catch (InvalidOperationException) { _peerClaimedEscape = false; }
+        }
 
         partial void ObserveHostEscape(bool subscribe)
         {
+            _peerClaimedEscape = false;
             if (subscribe) _canvas.PreviewKeyDown += PreviewEscape;
             else _canvas.PreviewKeyDown -= PreviewEscape;
             if (subscribe == _hostEscapeSubscribed) return;
@@ -86,7 +98,7 @@ namespace HopperGroup
             // Rhino can consume Escape without producing any WinForms message.
             var canvas = _canvas;
             var version = _groupGestureVersion;
-            if (canvas == null || !canvas.IsHandleCreated) return;
+            if (_peerClaimedEscape || canvas == null || !canvas.IsHandleCreated) return;
             void Cancel()
             {
                 // A queued Escape from the host must not cancel a newer GG.
@@ -97,12 +109,10 @@ namespace HopperGroup
                 CancelShortcut("Add to group cancelled");
                 _owner?.ScheduleOutputRefresh();
             }
-            if (!canvas.InvokeRequired) Guard("Host Escape", Cancel);
-            else
-            {
-                try { canvas.BeginInvoke(new Action(() => Guard("Host Escape", Cancel))); }
-                catch (InvalidOperationException) { /* The host destroyed the handle. */ }
-            }
+            // A host callback may precede KeyDown. Let a canvas peer claim
+            // the same Escape before falling back to Rhino-only cancellation.
+            try { canvas.BeginInvoke(new Action(() => Guard("Host Escape", Cancel))); }
+            catch (InvalidOperationException) { /* The host destroyed the handle. */ }
         }
     }
 }
