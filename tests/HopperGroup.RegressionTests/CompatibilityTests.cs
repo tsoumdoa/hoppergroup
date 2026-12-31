@@ -295,6 +295,24 @@ internal static partial class PolicyTests
             f.Manager.RefreshAllObjects();
             Assert(Holds(parent, direct) && !Holds(child, direct), "Refresh overrode the explicit parent");
         });
+        foreach (var change in new[] { "resize", "annotation" })
+        check($"An unrelated size or annotation change does not make an early record look like a layout ({change})", () =>
+        {
+            using var f = new Fixture();
+            var b = new Obj(10); var other = new Obj(3000); var drawn = new Annotation(4000);
+            var group = f.Group(new Obj(0), b);
+            f.Document.AddBatch(other, drawn);
+            f.Start();
+            f.Document.Selection.Add(b);
+            f.Drag(b, 30);
+            f.Document.Selection.Clear();
+            if (change == "resize") other.Attributes.Bounds = new System.Drawing.RectangleF(3000, 0, 80, 10);
+            else { f.Document.Selection.Add(drawn); f.Drag(drawn, 50); }
+            f.Document.Record("Move", new GH_PivotAction(b));
+            b.Move(30);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, b), "the exit boundary was reset");
+        });
         check("The recorded layout is the exit boundary for the next member drag", () =>
         {
             using var f = new Fixture();

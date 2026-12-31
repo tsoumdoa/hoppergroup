@@ -243,7 +243,7 @@ namespace HopperGroup
             {
                 _pendingRemovalUndo = e.Record != null && e.Record.Actions.Any(action => action is GH_RemoveObjectAction)
                     ? e.Record : null;
-                if (RecordsAppliedLayout(e.Record)) AcceptAppliedLayout();
+                if (RecordsAppliedLayout(e.Record)) AcceptAppliedLayout(e.Record);
                 return;
             }
             if (e.Operation != GH_UndoOperation.Undo && e.Operation != GH_UndoOperation.Redo)
@@ -301,14 +301,16 @@ namespace HopperGroup
 
         // Accept the current links and outlines, as after Undo. Any other pending
         // move is accepted too: the record does not expose which objects it covers.
-        private void AcceptAppliedLayout()
+        private void AcceptAppliedLayout(GH_UndoRecord record)
         {
+            var resizes = record.Actions.Any(action => action is GH_LayoutAction);
             // An object without a settled position had no usable bounds until now.
-            // A panel can be resized, moving its center, without moving its pivot.
+            // A panel can be resized, moving its center, without moving its pivot. Other
+            // size changes, such as a longer label, are not this command's work.
             var changed = GetManagedObjects().Where(obj =>
                 !_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
                 || settled != GetMovementPosition(obj)
-                || (_cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds) && bounds != obj.Attributes.Bounds)).ToList();
+                || (resizes && _cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds) && bounds != obj.Attributes.Bounds)).ToList();
             // A script can also record before it moves anything. Keep the exit boundaries
             // then. A first measurement alone does not show that a layout was applied.
             if (!changed.Any(obj => _settledObjectPositions.ContainsKey(obj.InstanceGuid))) return;
