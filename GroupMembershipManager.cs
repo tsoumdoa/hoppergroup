@@ -41,7 +41,7 @@ namespace HopperGroup
         private readonly Dictionary<Guid, HashSet<Guid>> _settledGroupMembers = new Dictionary<Guid, HashSet<Guid>>();
         private readonly Dictionary<Guid, PointF> _settledObjectPositions = new Dictionary<Guid, PointF>();
         private readonly Dictionary<Guid, HashSet<Guid>> _hiddenGroupMembers = new Dictionary<Guid, HashSet<Guid>>();
-        private readonly HashSet<Guid> _movedAnnotations = new HashSet<Guid>();
+        private readonly HashSet<Guid> _reanchoredObjects = new HashSet<Guid>();
         private readonly HashSet<Guid> _newGroupIdsSinceSettled = new HashSet<Guid>();
         private readonly HashSet<Guid> _newObjectIdsSinceSettled = new HashSet<Guid>();
         // An outside drop is a placement decision too. A group can grow around
@@ -157,6 +157,16 @@ namespace HopperGroup
             Guard("UpdateShortcutPrompt", () => _owner?.UpdateShortcutPrompt());
         }
 
+        // GH_Document.Read calls AddedToDocument while it is still inserting
+        // objects, without ObjectsAdded events. Open sees the complete file.
+        internal void CaptureOpenedLayout()
+        {
+            if (!_enabled || _document == null) return;
+            ClearSettledLayout();
+            RebuildGroupCache();
+            RememberSettledLayout();
+        }
+
         public void RefreshAllObjects() =>
             Guard("RefreshAllObjects", () => RefreshAllObjectsCore());
 
@@ -243,6 +253,7 @@ namespace HopperGroup
             {
                 _pendingRemovalUndo = e.Record != null && e.Record.Actions.Any(action => action is GH_RemoveObjectAction)
                     ? e.Record : null;
+                if (RecordsAppliedLayout(e.Record)) AcceptAppliedLayout(e.Record);
                 return;
             }
             if (e.Operation != GH_UndoOperation.Undo && e.Operation != GH_UndoOperation.Redo)
@@ -286,6 +297,58 @@ namespace HopperGroup
             LastChangeCount = 0;
             Status = ActiveStatus;
             _owner?.ScheduleOutputRefresh();
+        }
+
+        // A layout command (such as HopperFormat) moves objects and then records only
+        // their previous layout. Grasshopper's Drag and Split record during a canvas
+        // interaction. Its nudge (Alt+arrow) and Align (a mouse press) record before
+        // moving, but an earlier nudge can already be pending at that point.
+        private bool RecordsAppliedLayout(GH_UndoRecord record) =>
+            record != null && record.Actions.Count > 0
+            && record.Actions.All(action => action is GH_PivotAction || action is GH_LayoutAction)
+            && Control.ModifierKeys != Keys.Alt && Control.MouseButtons == MouseButtons.None
+            && _canvas?.IsActiveInteraction != true;
+
+        // Older layout records do not expose object IDs. Keep accepting the whole
+        // layout for those, but narrow Format's snapshot when it publishes IDs.
+        private void AcceptAppliedLayout(GH_UndoRecord record)
+        {
+            var resizes = record.Actions.Any(action => action is GH_LayoutAction);
+            // An object without a settled position had no usable bounds until now.
+            // A panel can be resized, moving its center, without moving its pivot. Other
+            // size changes, such as a longer label, are not this command's work.
+            var changed = GetManagedObjects().Where(obj =>
+                !_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
+                || settled != GetMovementPosition(obj)
+                || (resizes && _cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds)
+                    && bounds.Size != obj.Attributes.Bounds.Size)).ToList();
+            HashSet<Guid> scope = null;
+            if (record.GetType().FullName == "HopperFormat.FormatUndoRecord"
+                && record.GetType().GetProperty("HopperLayoutObjectIds")?.GetValue(record) is Guid[] ids)
+            {
+                scope = new HashSet<Guid>(ids);
+                changed.RemoveAll(obj => !scope.Contains(obj.InstanceGuid));
+            }
+            // A script can also record before it moves anything. Keep the exit boundaries
+            // then. A first measurement alone does not show that a layout was applied.
+            if (!changed.Any(obj => _settledObjectPositions.ContainsKey(obj.InstanceGuid))) return;
+            // Keep earlier manual edits available to the next Refresh. They apply to
+            // unchanged objects only: the layout placed the others afterwards.
+            CaptureAllTargetEdits();
+            foreach (var obj in changed.Where(IsPlaceable)) _acceptedPlacements[obj.InstanceGuid] = _editVersion;
+            if (scope == null) RebuildGroupCache();
+            else
+            {
+                // Compute outlines as if only the formatted objects moved. A live
+                // group outline would already include any pending member exits.
+                foreach (var obj in changed)
+                {
+                    _settledObjectPositions[obj.InstanceGuid] = GetMovementPosition(obj);
+                    _reanchoredObjects.Add(obj.InstanceGuid);
+                }
+                RestoreSettledGroupCache(SelectionContext.Empty, null);
+            }
+            RememberSettledLayout(scope: scope);
         }
 
         private void WireCanvas()
@@ -420,7 +483,7 @@ namespace HopperGroup
                 _addedObjectIds.Remove(obj.InstanceGuid);
                 _positionsAtMouseDown.Remove(obj.InstanceGuid);
                 _settledObjectPositions.Remove(obj.InstanceGuid);
-                _movedAnnotations.Remove(obj.InstanceGuid);
+                _reanchoredObjects.Remove(obj.InstanceGuid);
                 _newObjectIdsSinceSettled.Remove(obj.InstanceGuid);
                 if (_acceptedPlacements.TryGetValue(obj.InstanceGuid, out var placedAt))
                 {
@@ -497,7 +560,7 @@ namespace HopperGroup
                 // Redo. This also prevents replayed deletion from promoting them again.
                 if (removalUndo != null && _document.UndoServer.UndoGuids.FirstOrDefault() == removalUndo.Guid)
                 {
-                    removalUndo.Actions.Insert(0, new GH_GenericObjectAction(parent));
+                    removalUndo.Actions.Insert(0, new MembershipAction(parent));
                 }
                 foreach (var childId in removedChildren) parent.RemoveObject(childId);
                 foreach (var id in survivors)
@@ -682,7 +745,7 @@ namespace HopperGroup
                 foreach (var annotation in movedObjects)
                 {
                     _settledObjectPositions[annotation.InstanceGuid] = GetMovementPosition(annotation);
-                    _movedAnnotations.Add(annotation.InstanceGuid);
+                    _reanchoredObjects.Add(annotation.InstanceGuid);
                 }
                 ClearDragState();
                 return;
@@ -718,6 +781,7 @@ namespace HopperGroup
         }
 
         partial void ObserveHostEscape(bool subscribe);
+        partial void PeerClaimedEscape();
 
         private bool CanCaptureShortcut(Keys key)
         {
@@ -759,17 +823,18 @@ namespace HopperGroup
                 return;
             }
 
+            if (e.Handled)
+            {
+                if (e.KeyCode == Keys.Escape && _shortcutObjectIds.Count > 0) PeerClaimedEscape();
+                ResetGroupTaps();
+                return;
+            }
             if (e.KeyCode == Keys.Escape && _shortcutObjectIds.Count > 0)
             {
                 CancelShortcut("Add to group cancelled");
                 _owner?.ScheduleOutputRefresh();
                 e.Handled = true;
                 e.SuppressKeyPress = true;
-                return;
-            }
-            if (e.Handled)
-            {
-                ResetGroupTaps();
                 return;
             }
             if (e.KeyCode != Keys.G)
@@ -916,10 +981,7 @@ namespace HopperGroup
             var objectsById = DocumentIndex();
             var recordedGroups = new HashSet<Guid>();
             var changes = 0;
-            // A previously empty child can acquire members without a document
-            // notification, before it has appeared in the visible region cache.
-            var observedAt = _editVersion + 1;
-            foreach (var group in objectsById.Values.OfType<GH_Group>()) ObserveTarget(group, observedAt);
+            CaptureAllTargetEdits();
             var existing = new HashSet<Guid>(target.ObjectIDs);
             foreach (var id in _shortcutObjectIds)
             {
@@ -998,7 +1060,7 @@ namespace HopperGroup
             _settledObjectPositions.Clear();
             _cachedLeafBounds.Clear();
             _hiddenGroupMembers.Clear();
-            _movedAnnotations.Clear();
+            _reanchoredObjects.Clear();
             _newGroupIdsSinceSettled.Clear();
             _newObjectIdsSinceSettled.Clear();
             _acceptedPlacements.Clear();
@@ -1019,6 +1081,14 @@ namespace HopperGroup
             foreach (var region in _groups) ObserveTarget(region.Group, observedAt);
         }
 
+        // A group can gain its first members or lose its last ones without a document
+        // notification, so the visible region cache alone would miss it.
+        private void CaptureAllTargetEdits()
+        {
+            var observedAt = _editVersion + 1;
+            foreach (var group in DocumentIndex().Values.OfType<GH_Group>()) ObserveTarget(group, observedAt);
+        }
+
         private void ObserveTarget(GH_Group group, long observedAt)
         {
             var id = group.InstanceGuid;
@@ -1031,6 +1101,8 @@ namespace HopperGroup
             if (_observedTargets.TryGetValue(id, out var previous) && previous.SetEquals(group.ObjectIDs)) return;
             var members = new HashSet<Guid>(group.ObjectIDs);
             _observedTargets[id] = members;
+            // A group first seen empty has not been edited, but its first members will be.
+            if (previous == null && members.Count == 0) return;
             _editVersion = observedAt;
             if (previous == null || !members.IsSubsetOf(previous))
                 _pendingTargetEdits[id] = observedAt;
@@ -1044,7 +1116,7 @@ namespace HopperGroup
                     _acceptedPlacements[member] = observedAt;
         }
 
-        private void RememberSettledLayout(bool preserveExitBaselines = false, SelectionContext carried = null)
+        private void RememberSettledLayout(bool preserveExitBaselines = false, SelectionContext carried = null, HashSet<Guid> scope = null)
         {
             UpdateExitBaselines(!preserveExitBaselines, carried);
             _observedTargets.Clear();
@@ -1058,18 +1130,30 @@ namespace HopperGroup
                 if (!IsAutoLocked(group.Group)) _observedTargets[group.Id] = _settledGroupMembers[group.Id];
             }
 
-            _settledObjectPositions.Clear();
-            _cachedLeafBounds.Clear();
+            if (scope == null)
+            {
+                _settledObjectPositions.Clear();
+                _cachedLeafBounds.Clear();
+            }
             foreach (var obj in DocumentIndex().Values)
             {
-                if (!IsManagedObject(obj)) continue;
+                if (!IsManagedObject(obj) || (scope != null && !scope.Contains(obj.InstanceGuid))) continue;
                 _settledObjectPositions[obj.InstanceGuid] = GetMovementPosition(obj);
                 _cachedLeafBounds[obj.InstanceGuid] = obj.Attributes.Bounds;
             }
 
-            _movedAnnotations.Clear();
-            _newGroupIdsSinceSettled.Clear();
-            _newObjectIdsSinceSettled.Clear();
+            _reanchoredObjects.Clear();
+            if (scope == null)
+            {
+                _newGroupIdsSinceSettled.Clear();
+                _newObjectIdsSinceSettled.Clear();
+            }
+            else
+            {
+                // An unrelated insertion may still be waiting for its final pivot.
+                // Format reports only the objects it placed, never whole groups.
+                _newObjectIdsSinceSettled.ExceptWith(scope);
+            }
             _hasSettledLayout = true;
         }
 
@@ -1104,7 +1188,7 @@ namespace HopperGroup
             var boundsById = new Dictionary<Guid, RectangleF>();
             var changedGroups = new HashSet<Guid>();
             // A parent can precede its pasted descendants in document order.
-            if (_newGroupIdsSinceSettled.Count > 0 || _movedAnnotations.Count > 0)
+            if (_newGroupIdsSinceSettled.Count > 0 || _reanchoredObjects.Count > 0)
                 foreach (var group in objectsById.Values.OfType<GH_Group>()) group.ExpireCaches();
             foreach (var group in objectsById.Values.OfType<GH_Group>())
             {
@@ -1137,10 +1221,10 @@ namespace HopperGroup
             }
 
             _settledGroupMembers.TryGetValue(id, out var previousMembers);
-            // Reconstruct affected outlines using the annotation's updated anchor
+            // Reconstruct affected outlines using updated object anchors
             // while retaining settled positions for pending component moves.
             var changed = newGroup || previousMembers == null || !previousMembers.SetEquals(group.ObjectIDs)
-                || (_movedAnnotations.Count > 0 && _movedAnnotations.Overlaps(group.ObjectIDs));
+                || (_reanchoredObjects.Count > 0 && _reanchoredObjects.Overlaps(group.ObjectIDs));
             RectangleF? currentContent = null;
             RectangleF? settledContent = null;
             foreach (var memberId in group.ObjectIDs)
@@ -1860,6 +1944,19 @@ namespace HopperGroup
             return obj is GH_Scribble ? GroupPlacementGeometry.Center(obj.Attributes.Bounds) : obj.Attributes.Pivot;
         }
 
+        // The native action restores the group but leaves a saved document
+        // clean. Its Redo calls Internal_Undo again to swap the archived state.
+        private sealed class MembershipAction : GH_GenericObjectAction
+        {
+            public MembershipAction(GH_Group group) : base(group) { }
+
+            protected override void Internal_Undo(GH_Document document)
+            {
+                base.Internal_Undo(document);
+                document.Modified();
+            }
+        }
+
         private void RecordGroupUndo(GH_Group group, HashSet<Guid> recordedGroups)
         {
             if (_document == null || group == null || !recordedGroups.Add(group.InstanceGuid))
@@ -1867,7 +1964,7 @@ namespace HopperGroup
                 return;
             }
 
-            _document.UndoUtil.RecordGenericObjectEvent("HopperGroup membership", group);
+            _document.UndoUtil.RecordEvent("HopperGroup membership", new MembershipAction(group));
         }
 
         internal void Guard(string where, Action action)

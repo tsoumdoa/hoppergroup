@@ -14,8 +14,14 @@ namespace System.Windows.Forms
 {
     public static class SystemInformation { public static int DoubleClickTime = 500; }
     // Screen coordinates map to canvas client coordinates through GH_Canvas.ScreenOrigin.
-    public static class Control { public static readonly Point Hidden = new(-100000, -100000); public static Point MousePosition = Hidden; }
-    public enum MouseButtons { Left, Right }
+    public static class Control
+    {
+        public static readonly Point Hidden = new(-100000, -100000);
+        public static Point MousePosition = Hidden;
+        public static Keys ModifierKeys;
+        public static MouseButtons MouseButtons;
+    }
+    public enum MouseButtons { None, Left, Right }
     [Flags]
     public enum Keys { None = 0, Escape = 27, G = 71, H = 72, F6 = 117, Shift = 65536, Control = 131072, Alt = 262144 }
     public class KeyEventArgs : EventArgs
@@ -216,10 +222,12 @@ namespace Grasshopper.Kernel
         // The host raises UndoStateChanged synchronously while recording; tests hook
         // that moment here to mutate the document mid-pass.
         public Action<string, GH_Group> Recorded;
-        public void RecordGenericObjectEvent(string name, GH_Group group)
+        public Undo.Actions.GH_GenericObjectAction LastAction;
+        public void RecordEvent(string name, Undo.Actions.GH_GenericObjectAction action)
         {
+            LastAction = action;
             s.UndoNames.Insert(0, name);
-            Recorded?.Invoke(name, group);
+            Recorded?.Invoke(name, action.Group);
         }
         public void MergeRecords(int n)
         {
@@ -247,6 +255,7 @@ namespace Grasshopper.Kernel
             else callback(this);
         }
         public bool IsModified;
+        public void Modified() => IsModified = true;
         public event EventHandler<GH_DocObjectEventArgs> ObjectsAdded, ObjectsDeleted;
         public event EventHandler<GH_DocUndoEventArgs> UndoStateChanged;
         public int HandlerCount => (ObjectsAdded?.GetInvocationList().Length ?? 0)
@@ -265,6 +274,20 @@ namespace Grasshopper.Kernel
             Objects.Add(obj);
             if (obj is GH_Component component) component.AddedToDocument(this);
             ObjectsAdded?.Invoke(this, new GH_DocObjectEventArgs { Objects = new() { obj } });
+        }
+        // UndoUtil.RecordEvent for a change to existing objects, such as a layout.
+        public void Record(string name, params Grasshopper.Kernel.Undo.IGH_UndoAction[] actions)
+        {
+            var record = new Grasshopper.Kernel.Undo.GH_UndoRecord { Name = name };
+            RecordLayout(record, actions);
+        }
+        public void RecordLayout(Grasshopper.Kernel.Undo.GH_UndoRecord record, params Grasshopper.Kernel.Undo.IGH_UndoAction[] actions)
+        {
+            var name = record.Name;
+            record.Actions.AddRange(actions);
+            UndoServer.UndoRecords.Insert(0, record);
+            UndoServer.UndoNames.Insert(0, name);
+            UndoStateChanged?.Invoke(this, new GH_DocUndoEventArgs { Operation = GH_UndoOperation.RecordAdded, Record = record });
         }
         // GH_Canvas.InstantiateNewObject: add the object, then record a single "Add <Name>" action.
         public Grasshopper.Kernel.Undo.GH_UndoRecord AddWithUndo(IGH_DocumentObject obj)
@@ -358,6 +381,25 @@ namespace Grasshopper.Kernel.Undo.Actions
         public void Undo(GH_Document document) => document.Add(obj);
         public void Redo(GH_Document document) => document.Delete(obj);
     }
+    // Siblings in Grasshopper: neither derives from the other.
+    public class GH_PivotAction : LayoutUndo { public GH_PivotAction(IGH_DocumentObject obj) : base(obj) { } }
+    public class GH_LayoutAction : LayoutUndo { public GH_LayoutAction(IGH_DocumentObject obj) : base(obj) { } }
+    public abstract class LayoutUndo : IGH_UndoAction
+    {
+        private readonly IGH_DocumentObject obj;
+        private PointF pivot;
+        protected LayoutUndo(IGH_DocumentObject obj) { this.obj = obj; pivot = obj.Attributes.Pivot; }
+        public void Undo(GH_Document document)
+        {
+            var now = obj.Attributes.Pivot;
+            var bounds = obj.Attributes.Bounds;
+            bounds.Offset(pivot.X - now.X, pivot.Y - now.Y);
+            obj.Attributes.Pivot = pivot;
+            obj.Attributes.Bounds = bounds;
+            pivot = now;
+        }
+        public void Redo(GH_Document document) => Undo(document);
+    }
     public class GH_GenericObjectAction : IGH_UndoAction
     {
         private readonly GH_Group group;
@@ -367,7 +409,9 @@ namespace Grasshopper.Kernel.Undo.Actions
             this.group = group;
             members = new(group.ObjectIDs);
         }
-        public void Undo(GH_Document document)
+        public GH_Group Group => group;
+        public void Undo(GH_Document document) => Internal_Undo(document);
+        protected virtual void Internal_Undo(GH_Document document)
         {
             var current = new List<Guid>(group.ObjectIDs);
             group.ObjectIDs.Clear();
@@ -492,13 +536,19 @@ namespace Grasshopper.Kernel
     {
         public class GH_InputParamManager
         {
-            public void AddBooleanParameter(string name, string nick, string description, GH_ParamAccess access, bool value) { }
-            public void AddNumberParameter(string name, string nick, string description, GH_ParamAccess access, double value) { }
+            public readonly List<string> Signature = new();
+            public void AddBooleanParameter(string name, string nick, string description, GH_ParamAccess access, bool value) =>
+                Signature.Add($"Boolean {name}={value}");
+            public void AddNumberParameter(string name, string nick, string description, GH_ParamAccess access, double value) =>
+                Signature.Add($"Number {name}={value}");
         }
         public class GH_OutputParamManager
         {
-            public void AddTextParameter(string name, string nick, string description, GH_ParamAccess access) { }
-            public void AddIntegerParameter(string name, string nick, string description, GH_ParamAccess access) { }
+            public readonly List<string> Signature = new();
+            public void AddTextParameter(string name, string nick, string description, GH_ParamAccess access) =>
+                Signature.Add($"Text {name}");
+            public void AddIntegerParameter(string name, string nick, string description, GH_ParamAccess access) =>
+                Signature.Add($"Integer {name}");
         }
         public GH_Component(string name, string nick, string description, string category, string subcategory) { }
         private GH_Document document;
@@ -531,6 +581,8 @@ namespace Grasshopper.Kernel
         public virtual void DocumentContextChanged(GH_Document value, GH_DocumentContext context) { }
         protected virtual void RegisterInputParams(GH_InputParamManager manager) { }
         protected virtual void RegisterOutputParams(GH_OutputParamManager manager) { }
+        public List<string> InputSignature() { var manager = new GH_InputParamManager(); RegisterInputParams(manager); return manager.Signature; }
+        public List<string> OutputSignature() { var manager = new GH_OutputParamManager(); RegisterOutputParams(manager); return manager.Signature; }
         protected virtual void SolveInstance(IGH_DataAccess data) { }
         protected virtual Bitmap Icon => null;
         public void Solve(IGH_DataAccess data) { ClearRuntimeMessages(); SolveInstance(data); }

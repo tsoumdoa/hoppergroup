@@ -125,6 +125,10 @@ namespace HopperGroup
                     DocumentSessionRegistry.Close(document);
                     ReleaseSession();
                 }
+                else if (context == GH_DocumentContext.Open)
+                {
+                    _manager.CaptureOpenedLayout();
+                }
                 else if (context == GH_DocumentContext.Loaded)
                 {
                     _contextUnloaded = false;
