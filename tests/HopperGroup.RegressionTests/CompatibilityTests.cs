@@ -39,6 +39,27 @@ internal static partial class PolicyTests
 
     private static void RunCompatibility(Action<string, Action> check)
     {
+        check("Opening a file tracks members read after HopperGroup before the first drag", () =>
+        {
+            using var f = new Fixture();
+            var owner = new HopperGroupComponent();
+            f.Document.Add(owner);
+            // GH_Document.Read inserts later objects without raising ObjectsAdded.
+            var anchor = new Obj(0); var member = new Obj(20); var other = new Obj(800);
+            var group = new GH_Group(f.Document);
+            group.AddObject(anchor.InstanceGuid);
+            group.AddObject(member.InstanceGuid);
+            f.Document.Objects.AddRange(new IGH_DocumentObject[] { anchor, member, other, group });
+            owner.DocumentContextChanged(f.Document, GH_DocumentContext.Open);
+            owner.DocumentContextChanged(f.Document, GH_DocumentContext.Loaded);
+            Assert(!f.Document.IsModified && f.Document.UndoServer.UndoCount == 0, "opening a file created an edit");
+            f.Document.Record("Script", new GH_PivotAction(member));
+            member.Move(-800);
+            Format(f, "layout", (other, 400));
+            owner.Manager.RefreshAllObjects();
+            Assert(!Holds(group, member), "the first external move after opening was lost");
+            f.Document.Delete(owner);
+        });
         check("Membership Undo and Redo after saving dirty only Group's own records", () =>
         {
             using var f = new Fixture();

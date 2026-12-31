@@ -157,6 +157,16 @@ namespace HopperGroup
             Guard("UpdateShortcutPrompt", () => _owner?.UpdateShortcutPrompt());
         }
 
+        // GH_Document.Read calls AddedToDocument while it is still inserting
+        // objects, without ObjectsAdded events. Open sees the complete file.
+        internal void CaptureOpenedLayout()
+        {
+            if (!_enabled || _document == null) return;
+            ClearSettledLayout();
+            RebuildGroupCache();
+            RememberSettledLayout();
+        }
+
         public void RefreshAllObjects() =>
             Guard("RefreshAllObjects", () => RefreshAllObjectsCore());
 
