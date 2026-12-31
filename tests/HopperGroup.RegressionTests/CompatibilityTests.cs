@@ -122,6 +122,63 @@ internal static partial class PolicyTests
             f.Manager.RefreshAllObjects();
             Assert(Holds(child, stationary) && !Holds(parent, stationary), "the first members of an empty child were forgotten");
         });
+        check("A recorded layout keeps an earlier removal of a group's last member", () =>
+        {
+            using var f = new Fixture();
+            var removed = new Obj(100); var formatted = new Obj(-200);
+            var child = f.Group(removed);
+            var outer = f.Group(formatted, new Obj(500));
+            f.Start();
+            child.RemoveObject(removed.InstanceGuid);
+            Format(f, "layout", (formatted, 20));
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(child, removed) && !Holds(outer, removed), "Refresh regrouped a manually removed member");
+        });
+        check("A panel resized in place becomes part of the exit boundary", () =>
+        {
+            using var f = new Fixture();
+            var panel = new Obj(20);
+            var group = f.Group(new Obj(0), panel);
+            f.Start();
+            var action = new GH_LayoutAction(panel);
+            panel.Attributes.Bounds = new System.Drawing.RectangleF(20, 0, 600, 10);
+            f.Document.Record("layout", action);
+            f.Document.Selection.Add(panel);
+            f.Drag(panel, 5);
+            Assert(Holds(group, panel), "a small drag ejected a panel that formatting had widened");
+        });
+        check("A pasted group can be formatted before its first drag", () =>
+        {
+            using var f = new Fixture();
+            f.Start();
+            var a = new Obj(0); var b = new Obj(20);
+            var group = new GH_Group(f.Document);
+            group.AddObject(a.InstanceGuid); group.AddObject(b.InstanceGuid);
+            f.Document.AddBatch(a, b, group);
+            Format(f, "layout", (b, 300));
+            f.Document.Selection.Add(b);
+            f.Drag(b, 20);
+            Assert(Holds(group, a) && Holds(group, b), "a small drag ejected a formatted new member");
+        });
+        foreach (var distance in new[] { 20f, 1000f })
+        check($"A native drag recorded before mouse-up still places its object (distance: {distance})", () =>
+        {
+            using var f = new Fixture();
+            var b = new Obj(20);
+            var group = f.Group(new Obj(0), b);
+            f.Start();
+            f.Document.Selection.Add(b);
+            // GH_DragInteraction records while it is still the active interaction.
+            f.Canvas.Down();
+            f.Canvas.IsActiveInteraction = true;
+            var action = new GH_PivotAction(b);
+            b.Move(distance);
+            f.Document.Record("Drag", action);
+            f.Canvas.IsActiveInteraction = false;
+            f.Canvas.Up();
+            Assert(Holds(group, b) == distance < 100 && f.Document.UndoServer.UndoCount == 1,
+                "the drag's own record was taken for a layout command");
+        });
         check("The recorded layout is the exit boundary for the next member drag", () =>
         {
             using var f = new Fixture();

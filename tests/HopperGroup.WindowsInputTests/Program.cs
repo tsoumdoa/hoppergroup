@@ -392,7 +392,7 @@ internal static class Program
             {
                 if (groupOuter) f.Manager.Configure(null, f.Document, true, 1, false);
                 Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
-                Assert(f.Manager.ShortcutPrompt.Length == 0 && f.ForwardedKeys == 2, "GG stole a drawing click");
+                Assert(f.Manager.ShortcutPrompt.Length == 0 && f.ForwardedKeys == 2, "GG captured a key during a draft");
             }
             Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
             Assert(f.Manager.ShortcutPrompt.Length > 0, "GG did not recover after drawing");

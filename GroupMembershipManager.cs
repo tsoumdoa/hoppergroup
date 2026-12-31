@@ -303,16 +303,14 @@ namespace HopperGroup
         // move is accepted too: the record does not expose which objects it covers.
         private void AcceptAppliedLayout()
         {
-            var moved = GetManagedObjects().Where(obj =>
-                _settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
-                && settled != GetMovementPosition(obj)).ToList();
-            if (moved.Count == 0) return;
-            // Keep earlier manual edits available to the next Refresh, including
-            // members added to a group that was empty. They apply to stationary
-            // objects only: the layout placed the moved ones after those edits.
+            // Keep earlier manual edits available to the next Refresh. They apply to
+            // stationary objects only: the layout placed the moved ones afterwards.
+            CaptureAllTargetEdits();
+            foreach (var obj in GetManagedObjects().Where(IsPlaceable))
+                if (_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
+                    && settled != GetMovementPosition(obj))
+                    _acceptedPlacements[obj.InstanceGuid] = _editVersion;
             RebuildGroupCache();
-            CaptureTargetEdits();
-            foreach (var obj in moved.Where(IsPlaceable)) _acceptedPlacements[obj.InstanceGuid] = _editVersion;
             RememberSettledLayout();
         }
 
@@ -944,10 +942,7 @@ namespace HopperGroup
             var objectsById = DocumentIndex();
             var recordedGroups = new HashSet<Guid>();
             var changes = 0;
-            // A previously empty child can acquire members without a document
-            // notification, before it has appeared in the visible region cache.
-            var observedAt = _editVersion + 1;
-            foreach (var group in objectsById.Values.OfType<GH_Group>()) ObserveTarget(group, observedAt);
+            CaptureAllTargetEdits();
             var existing = new HashSet<Guid>(target.ObjectIDs);
             foreach (var id in _shortcutObjectIds)
             {
@@ -1045,6 +1040,14 @@ namespace HopperGroup
             // one timestamp so group iteration order cannot override a manual link.
             var observedAt = _editVersion + 1;
             foreach (var region in _groups) ObserveTarget(region.Group, observedAt);
+        }
+
+        // A group can gain its first members or lose its last ones without a document
+        // notification, so the visible region cache alone would miss it.
+        private void CaptureAllTargetEdits()
+        {
+            var observedAt = _editVersion + 1;
+            foreach (var group in DocumentIndex().Values.OfType<GH_Group>()) ObserveTarget(group, observedAt);
         }
 
         private void ObserveTarget(GH_Group group, long observedAt)
