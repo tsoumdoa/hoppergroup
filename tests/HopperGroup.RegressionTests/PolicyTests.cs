@@ -49,6 +49,7 @@ internal static partial class PolicyTests
     {
         RunTransfers(check);
         RunAnnotations(check);
+        RunCompatibility(check);
         // Shake-off from nested groups: m sits in child (with a sibling), child in parent, parent optionally in grand.
         foreach (var levels in new[] { 2, 3 })
         {

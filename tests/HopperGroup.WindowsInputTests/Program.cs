@@ -384,15 +384,38 @@ internal static class Program
             Assert(f.Manager.ShortcutPrompt.Length == 0, "a tool strip click left GG armed");
         });
 #endif
-        Check(form, "A draft between clicks blocks GG until drawing stops", f =>
+        foreach (var groupOuter in new[] { false, true })
+        Check(form, "A draft between clicks blocks GG until drawing stops (Group outer: " + groupOuter + ")", f =>
         {
+            if (groupOuter) f.Manager.Configure(null, f.Document, false, 1, false);
             using (var active = new ActiveDrawingWindow(f.Canvas))
             {
+                if (groupOuter) f.Manager.Configure(null, f.Document, true, 1, false);
                 Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
                 Assert(f.Manager.ShortcutPrompt.Length == 0 && f.ForwardedKeys == 2, "GG stole a drawing click");
             }
             Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.G);
             Assert(f.Manager.ShortcutPrompt.Length > 0, "GG did not recover after drawing");
+        });
+        Check(form, "G held while a draft ends never counts as a tap", f =>
+        {
+            using (var active = new ActiveDrawingWindow(f.Canvas))
+                SendMessage(f.Canvas.Handle, KeyDown, new IntPtr((int)Keys.G), KeyData(Keys.G));
+            SendMessage(f.Canvas.Handle, KeyDown, new IntPtr((int)Keys.G), KeyData(Keys.G, repeat: true));
+            SendMessage(f.Canvas.Handle, KeyUp, new IntPtr((int)Keys.G), KeyData(Keys.G, up: true));
+            Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "the held key supplied the first tap");
+            Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length > 0, "fresh GG failed after the draft");
+        });
+        Check(form, "A draft that starts between two taps discards the first", f =>
+        {
+            Tap(f.Canvas, Keys.G);
+            using (var active = new ActiveDrawingWindow(f.Canvas)) Tap(f.Canvas, Keys.G);
+            Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length == 0, "a tap survived the draft");
+            Tap(f.Canvas, Keys.G);
+            Assert(f.Manager.ShortcutPrompt.Length > 0, "fresh GG failed after the draft");
         });
         Check(form, "Host-only Escape disarms GG and interrupts partial gestures", f =>
         {

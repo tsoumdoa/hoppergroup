@@ -17,6 +17,7 @@ aectooling by tomoS
 - With two or more groups selected (for example a component, a group to nest, and the destination group), hover the destination group and tap `G` twice: the innermost selected group under the cursor receives everything else selected, in one Undo step.
 - For other selections (no group, only one group, or two or more groups with no selected group under the cursor), tap `G` twice, then click anywhere inside the destination group (including a component or empty space). The innermost group under the cursor receives the captured selection. A group-only selection can be nested this way. Press `Esc` to cancel. All GG flows use the larger of 650 ms and the system double-click interval and show feedback such as `Last: +3 → 'Inputs'`.
 - With both plugins updated, one canvas Escape cancels a pending GG destination and steps back one level in HopperDraw. Starting a drawing shortcut or leaving the canvas for a text field also cancels the pending destination. Mixed taps such as G, D, G do not activate GG.
+- Formatting with HopperFormat (`FF`) never changes membership. Later drags and Refresh keep every member it moved.
 - Provides manual refresh and optional debug logging.
 - Groups with `[lock]` anywhere in their nickname (case-insensitive) opt out: drag, placement, nested-group handling, deletion promotion, and Refresh never edit their membership. They are skipped as automatic destinations, so the next eligible containing group is used, or none. Explicit GG additions can still target them.
 - HopperDraw annotations never join or leave a group automatically, whether drawn, dragged or refreshed. Moving an independent annotation leaves pending component moves alone. Add them with `Ctrl+G` or GG; they then move with their group, and stay in it until removed by hand.
@@ -36,6 +37,29 @@ yak install hoppergroup
 ```
 
 For manual installation, build the project and copy the appropriate `HopperGroup.gha` output into a Grasshopper libraries or package location.
+
+### Replacing a manual installation
+
+Keep only one copy. A `HopperGroup.gha` copied by hand (for example 0.2.2) is not updated or removed by the package manager.
+
+1. In Grasshopper, open `File > Special Folders > Components Folder`, where manual copies usually live (`%AppData%\Grasshopper\Libraries` on Windows). Then close Rhino.
+2. Move `HopperGroup.gha` out of that folder to a backup location.
+3. Install `hoppergroup` from Rhino's `PackageManager`, or with `yak install hoppergroup`, then start Rhino.
+
+To go back, close Rhino, uninstall the package and restore the backup.
+
+Saved definitions need no changes: the component ID, inputs and outputs are the same as in 0.2.2. The behavior differs:
+
+- `GG` replaces the `F6` shortcut.
+- New objects stay independent until you drag them. 0.2.2 grouped them where they landed.
+- Only one enabled HopperGroup component controls each document. Others report that they are inactive.
+- Groups with `[lock]` in their nickname are left alone.
+
+### With other Hopper plugins
+
+Each plugin installs and updates on its own. Coordination with HopperDraw needs HopperDraw 0.4.10-beta or newer. Earlier versions do not report their drawing shortcuts, so press `Esc` to cancel a pending GG before drawing.
+
+HopperFormat needs no particular version and does not have to know about HopperGroup.
 
 ## Component Reference
 
@@ -150,6 +174,8 @@ Component movement is tracked using pivots, so resizing labels or other layout c
 
 For objects with an established layout, moves made outside a canvas drag, such as keyboard or script repositioning, are reconciled on the next manual `Refresh` or component or group drag. Before the first layout snapshot after insertion, a loose object's final position is treated as part of insertion. Groups whose members all translate together keep their membership. Clicking without moving anything leaves pending moves untouched.
 
+An undoable layout command such as HopperFormat is the exception. HopperGroup recognizes it from the undo record, not its name: the record holds only position or layout changes, arrives after the objects have moved, and no key modifier, mouse button or canvas interaction is active. The current links and outlines are then accepted, as they are after Undo. Any other move still pending at that moment is accepted too. Grasshopper's Alt+arrow nudge and Align record before moving, so they are still reconciled later.
+
 When an external group move is followed by a member drag, the drag uses the group's translated boundary at mouse-down. Individual members can still leave that boundary. Completed Undo and Redo operations reset the stored layout so later movement or Refresh preserves the restored memberships.
 
 Disabling the component, either through `Enabled` or Grasshopper's Disable command, detaches the canvas and document handlers. Movement, placement, Refresh, and undo/redo do not trigger membership work while disabled. Re-enabling captures the current layout without replaying moves made while disabled.
@@ -184,7 +210,9 @@ To exercise HopperDraw's production Windows input hook in both installation orde
 dotnet run --project tests/HopperGroup.WindowsInputTests -c Release "-p:HopperDrawRoot=$((Resolve-Path ../HopperDraw).Path)"
 ```
 
-These checks compile the production manager and native hook against real WinForms controls and a simulated GH document. They exercise queued keyboard messages, `TranslateMessage`, editor `KeyPreview` forwarding, text typing, focus, physical repeat, handle recreation, multiple component ownership, and coexistence with another canvas shortcut hook in both installation orders. A live Rhino/Grasshopper smoke test is still needed for the host's native interactions and plugin integration.
+The regression suite can also check HopperDraw's annotation ID against its source. Set `HopperDrawRoot` as an environment variable to enable it; the Windows input suite reads the same variable.
+
+These Windows input checks compile the production manager and native hook against real WinForms controls and a simulated GH document. They exercise queued keyboard messages, `TranslateMessage`, editor `KeyPreview` forwarding, text typing, focus, physical repeat, handle recreation, multiple component ownership, and coexistence with another canvas shortcut hook in both installation orders. A live Rhino/Grasshopper smoke test is still needed for the host's native interactions and plugin integration.
 
 `CanvasShortcutHook.cs` is kept in sync with the
 [canonical HopperFormat source](https://github.com/tsoumdoa/hopper-format/blob/main/CanvasShortcutHook.cs).

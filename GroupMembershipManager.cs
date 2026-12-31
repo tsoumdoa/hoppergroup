@@ -243,6 +243,7 @@ namespace HopperGroup
             {
                 _pendingRemovalUndo = e.Record != null && e.Record.Actions.Any(action => action is GH_RemoveObjectAction)
                     ? e.Record : null;
+                if (RecordsAppliedLayout(e.Record)) AcceptAppliedLayout();
                 return;
             }
             if (e.Operation != GH_UndoOperation.Undo && e.Operation != GH_UndoOperation.Redo)
@@ -286,6 +287,28 @@ namespace HopperGroup
             LastChangeCount = 0;
             Status = ActiveStatus;
             _owner?.ScheduleOutputRefresh();
+        }
+
+        // A layout command (such as HopperFormat) moves objects and then records only
+        // their previous layout. Grasshopper's Drag and Split record during a canvas
+        // interaction. Its nudge (Alt+arrow) and Align (a mouse press) record before
+        // moving, but an earlier nudge can already be pending at that point.
+        private bool RecordsAppliedLayout(GH_UndoRecord record) =>
+            record != null && record.Actions.Count > 0
+            && record.Actions.All(action => action is GH_PivotAction || action is GH_LayoutAction)
+            && Control.ModifierKeys == Keys.None && Control.MouseButtons == MouseButtons.None
+            && _canvas?.IsActiveInteraction != true
+            && GetManagedObjects().Any(obj => _settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
+                && settled != GetMovementPosition(obj));
+
+        // Accept the current links and outlines, as after Undo. Any other pending
+        // move is accepted too: the record does not expose which objects it covers.
+        private void AcceptAppliedLayout()
+        {
+            // Keep earlier manual edits available to the next Refresh.
+            CaptureTargetEdits();
+            RebuildGroupCache();
+            RememberSettledLayout();
         }
 
         private void WireCanvas()

@@ -1,0 +1,167 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+using Grasshopper.Kernel;
+using Grasshopper.Kernel.Special;
+using Grasshopper.Kernel.Undo;
+using Grasshopper.Kernel.Undo.Actions;
+using HopperGroup;
+
+// Contracts with the other Hopper plugins and with files saved by older versions.
+internal static partial class PolicyTests
+{
+    // HopperFormat captures every old pivot, applies the layout, then records once.
+    // The label is display text: no test may depend on it.
+    private static void Format(Fixture f, string label, params (Obj obj, float dx)[] moves)
+    {
+        var actions = moves.Select((move, i) => i == 0 ? new GH_LayoutAction(move.obj) : new GH_PivotAction(move.obj))
+            .ToArray<IGH_UndoAction>();
+        foreach (var (obj, dx) in moves) obj.Move(dx);
+        f.Document.Record(label, actions);
+    }
+
+    // An unrelated drag and Refresh both reconcile moves made outside the canvas.
+    private static void Reconcile(Fixture f, Obj other, bool refresh)
+    {
+        if (refresh) f.Manager.RefreshAllObjects(); else f.Drag(other, 10);
+    }
+
+    private static void RunCompatibility(Action<string, Action> check)
+    {
+        foreach (var label in new[] { "Format selection", "Renamed in a later version", "整列", "Drag", null })
+        foreach (var refresh in new[] { false, true })
+        check($"A recorded layout keeps members it moved past the old exit boundary (label: {label ?? "none"}, Refresh: {refresh})", () =>
+        {
+            using var f = new Fixture();
+            var a = new Obj(0); var b = new Obj(20); var c = new Obj(40); var other = new Obj(3000);
+            var group = f.Group(a, b, c);
+            f.Document.Add(other);
+            f.Start();
+            Format(f, label, (b, 300), (c, 600));
+            Reconcile(f, other, refresh);
+            Assert(Holds(group, a) && Holds(group, b) && Holds(group, c) && f.Manager.LastChangeCount == 0
+                && f.Document.UndoServer.UndoCount == 1, "formatting changed group membership");
+        });
+        foreach (var refresh in new[] { false, true })
+        check($"A recorded layout cannot enrol members in a neighbour's old outline (Refresh: {refresh})", () =>
+        {
+            using var f = new Fixture();
+            var a = new Obj(0); var b = new Obj(20); var c = new Obj(400); var d = new Obj(500); var other = new Obj(3000);
+            var first = f.Group(a, b); var second = f.Group(c, d);
+            f.Document.Add(other);
+            f.Start();
+            // The first group spreads over the area the second one has just left.
+            Format(f, "layout", (b, 430), (c, 400), (d, 500));
+            Reconcile(f, other, refresh);
+            Assert(Holds(first, a) && Holds(first, b) && !Holds(second, b) && Holds(second, c) && Holds(second, d),
+                "formatting moved a member into the neighbouring group");
+        });
+        check("The recorded layout is the exit boundary for the next member drag", () =>
+        {
+            using var f = new Fixture();
+            var b = new Obj(20);
+            var group = f.Group(new Obj(0), b, new Obj(40));
+            f.Start();
+            Format(f, "layout", (b, 300));
+            f.Document.Selection.Add(b);
+            f.Drag(b, 20);
+            Assert(Holds(group, b), "a nudge inside the formatted outline ejected the member");
+            f.Drag(b, 1000);
+            Assert(!Holds(group, b), "formatting stopped the member leaving by a deliberate drag");
+        });
+        check("Undoing and redoing a recorded layout keeps membership", () =>
+        {
+            using var f = new Fixture();
+            var a = new Obj(0); var b = new Obj(20); var other = new Obj(3000);
+            var group = f.Group(a, b);
+            f.Document.Add(other);
+            f.Start();
+            Format(f, "layout", (b, 300));
+            var record = f.Document.UndoServer.UndoRecords[0];
+            record.Undo(f.Document); f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
+            f.Drag(other, 10);
+            Assert(b.Attributes.Pivot.X == 20 && Holds(group, a) && Holds(group, b), "undo changed membership");
+            record.Redo(f.Document); f.Document.RaiseUndoStateChanged(GH_UndoOperation.Redo);
+            f.Drag(other, 10);
+            Assert(b.Attributes.Pivot.X == 320 && Holds(group, a) && Holds(group, b), "redo changed membership");
+        });
+        check("A recorded layout keeps an earlier manual edit available to Refresh", () =>
+        {
+            using var f = new Fixture();
+            var stationary = new Obj(150); var added = new Obj(200); var formatted = new Obj(-200);
+            var child = f.Group(new Obj(100));
+            var parent = f.Group(child, stationary, formatted, new Obj(500));
+            f.Document.Add(added);
+            f.Start();
+            child.AddObject(added.InstanceGuid);
+            Format(f, "layout", (formatted, 20));
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(child, stationary) && !Holds(parent, stationary), "formatting discarded the expanded child");
+        });
+
+        // Everything else keeps the documented rule: moves made outside a drag are
+        // reconciled later. Each case departs from the recorded layout in one way.
+        foreach (var state in new[] { "none", "nudge", "press", "interaction", "before", "empty", "mixed" })
+        check($"Only an applied layout record settles pending moves ({state})", () =>
+        {
+            using var f = new Fixture();
+            var b = new Obj(20);
+            var group = f.Group(new Obj(0), b);
+            f.Start();
+            IGH_UndoAction pivot = new GH_PivotAction(b);
+            // Scripts and the first nudge record before they move anything.
+            if (state == "before") f.Document.Record("Format selection", pivot);
+            b.Move(1000);
+            try
+            {
+                if (state == "nudge") Control.ModifierKeys = Keys.Alt;
+                if (state == "press") Control.MouseButtons = MouseButtons.Left;
+                if (state == "interaction") f.Canvas.IsActiveInteraction = true;
+                if (state == "nudge" || state == "press" || state == "interaction") f.Document.Record("Format selection", pivot);
+                if (state == "empty") f.Document.Record("Format selection");
+                if (state == "mixed") f.Document.Record("Format selection", pivot, new GH_GenericObjectAction(group));
+            }
+            finally { Control.ModifierKeys = Keys.None; Control.MouseButtons = MouseButtons.None; f.Canvas.IsActiveInteraction = false; }
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, b), "an unrelated record accepted a pending move");
+        });
+
+        foreach (var joined in new[] { false, true })
+        foreach (var refresh in new[] { false, true })
+        check($"Formatting around an annotation keeps every membership (joined: {joined}, Refresh: {refresh})", () =>
+        {
+            using var f = new Fixture();
+            var drawn = new Annotation(60); var a = new Obj(0); var b = new Obj(20); var other = new Obj(3000);
+            f.Document.Add(drawn);
+            var group = f.Group(a, b);
+            if (joined) group.AddObject(drawn.InstanceGuid);
+            f.Document.Add(other);
+            f.Start();
+            // The stationary annotation is outside the old outline and inside the new one.
+            Format(f, "layout", (a, -300), (b, 300));
+            Reconcile(f, other, refresh);
+            Assert(Holds(group, a) && Holds(group, b) && Holds(group, drawn) == joined,
+                "formatting near an annotation changed membership");
+        });
+
+        check("Definitions saved with 0.2.2 find the same component and parameters", () =>
+        {
+            // Grasshopper matches a saved component by ID and its parameters by
+            // position. These values are copied from the v0.2.2 source.
+            var component = new HopperGroupComponent();
+            Assert(component.ComponentGuid == new Guid("2D21CCAF-7D8F-4CC7-8B84-679016530E17"), "component ID changed");
+            Assert(component.InputSignature().SequenceEqual(new[]
+                { "Boolean Enabled=True", "Number Exit Scale=1", "Boolean Refresh=False", "Boolean Debug=False" }), "inputs changed");
+            Assert(component.OutputSignature().SequenceEqual(new[]
+                { "Text Status", "Integer Groups", "Integer Changes", "Text Log" }), "outputs changed");
+        });
+
+        // Opt in to checking the annotation ID against a HopperDraw checkout.
+        var draw = Environment.GetEnvironmentVariable("HopperDrawRoot");
+        if (!string.IsNullOrEmpty(draw))
+            check("HopperDraw still declares the annotation ID", () =>
+                Assert(File.ReadAllText(Path.Combine(draw, "Shapes/NativeShapeObject.cs"))
+                    .Contains(new Annotation().ComponentGuid.ToString()), "the annotation ID changed"));
+    }
+}
