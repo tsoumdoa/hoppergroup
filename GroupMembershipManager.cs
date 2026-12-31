@@ -303,13 +303,18 @@ namespace HopperGroup
         // move is accepted too: the record does not expose which objects it covers.
         private void AcceptAppliedLayout()
         {
+            // An object without a settled position had no usable bounds until now.
+            var objects = GetManagedObjects();
+            var moved = objects.Where(obj => !_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
+                || settled != GetMovementPosition(obj)).ToList();
+            // A script can also record before it moves anything. Keep the exit
+            // boundaries then. A panel can be resized without moving its pivot.
+            if (moved.Count == 0 && !objects.Any(obj => _cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds)
+                && bounds != obj.Attributes.Bounds)) return;
             // Keep earlier manual edits available to the next Refresh. They apply to
             // stationary objects only: the layout placed the moved ones afterwards.
             CaptureAllTargetEdits();
-            foreach (var obj in GetManagedObjects().Where(IsPlaceable))
-                if (_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
-                    && settled != GetMovementPosition(obj))
-                    _acceptedPlacements[obj.InstanceGuid] = _editVersion;
+            foreach (var obj in moved.Where(IsPlaceable)) _acceptedPlacements[obj.InstanceGuid] = _editVersion;
             RebuildGroupCache();
             RememberSettledLayout();
         }

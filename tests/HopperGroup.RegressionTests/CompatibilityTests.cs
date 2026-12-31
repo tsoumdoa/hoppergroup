@@ -179,6 +179,49 @@ internal static partial class PolicyTests
             Assert(Holds(group, b) == distance < 100 && f.Document.UndoServer.UndoCount == 1,
                 "the drag's own record was taken for a layout command");
         });
+        check("A script that records before moving keeps the accumulated exit boundary", () =>
+        {
+            using var f = new Fixture();
+            var b = new Obj(10);
+            var group = f.Group(new Obj(0), b);
+            f.Start();
+            f.Document.Selection.Add(b);
+            f.Drag(b, 30);
+            Assert(Holds(group, b), "the setup drag left the group");
+            f.Document.Record("Move", new GH_PivotAction(b));
+            b.Move(30);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, b), "a record without a layout change moved the exit boundary");
+        });
+        check("A script that records before moving a new object keeps it independent", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(200));
+            f.Start();
+            var added = new Obj(1000);
+            f.Document.Add(added);
+            f.Document.Record("Move", new GH_PivotAction(added));
+            added.Move(-900);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, added), "a record without a layout change ended the insertion");
+        });
+        foreach (var member in new[] { false, true })
+        check($"An object first measured during formatting stays where it was put (member: {member})", () =>
+        {
+            using var f = new Fixture();
+            var late = new Obj(-200); var added = new Obj(200);
+            late.Attributes.Bounds = default;
+            var child = f.Group(new Obj(100));
+            var parent = f.Group(child, new Obj(-300), new Obj(500));
+            f.Document.AddBatch(late, added);
+            if (member) parent.AddObject(late.InstanceGuid);
+            f.Start();
+            late.Attributes.Bounds = new System.Drawing.RectangleF(-200, 0, 10, 10);
+            child.AddObject(added.InstanceGuid);
+            Format(f, "layout", (late, 350));
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(parent, late) == member && !Holds(child, late), "Refresh regrouped a formatted object");
+        });
         check("The recorded layout is the exit boundary for the next member drag", () =>
         {
             using var f = new Fixture();
