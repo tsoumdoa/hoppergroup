@@ -310,7 +310,8 @@ namespace HopperGroup
             var changed = GetManagedObjects().Where(obj =>
                 !_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
                 || settled != GetMovementPosition(obj)
-                || (resizes && _cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds) && bounds != obj.Attributes.Bounds)).ToList();
+                || (resizes && _cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds)
+                    && bounds.Size != obj.Attributes.Bounds.Size)).ToList();
             // A script can also record before it moves anything. Keep the exit boundaries
             // then. A first measurement alone does not show that a layout was applied.
             if (!changed.Any(obj => _settledObjectPositions.ContainsKey(obj.InstanceGuid))) return;
