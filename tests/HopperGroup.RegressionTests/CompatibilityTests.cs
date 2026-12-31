@@ -222,6 +222,41 @@ internal static partial class PolicyTests
             f.Manager.RefreshAllObjects();
             Assert(Holds(parent, late) == member && !Holds(child, late), "Refresh regrouped a formatted object");
         });
+        foreach (var member in new[] { false, true })
+        check($"A panel resized in place over an edited group stays where it was (member: {member})", () =>
+        {
+            using var f = new Fixture();
+            var panel = new Obj(20); var added = new Obj(350);
+            var child = f.Group(new Obj(100));
+            var parent = f.Group(child, new Obj(500));
+            f.Document.AddBatch(panel, added);
+            if (member) parent.AddObject(panel.InstanceGuid);
+            f.Start();
+            child.AddObject(added.InstanceGuid);
+            var action = new GH_LayoutAction(panel);
+            panel.Attributes.Bounds = new System.Drawing.RectangleF(20, 0, 400, 10);
+            f.Document.Record("layout", action);
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(parent, panel) == member && !Holds(child, panel), "Refresh regrouped a resized panel");
+        });
+        check("A recorded layout does not treat an untouched empty group as edited", () =>
+        {
+            using var f = new Fixture();
+            var a = new Obj(0); var other = new Obj(3000); var loose = new Obj(0);
+            var group = f.Group(a);
+            f.Document.Add(other);
+            f.Start();
+            f.Document.Add(loose);
+            group.RemoveObject(a.InstanceGuid);
+            f.Drag(other, 10);
+            Format(f, "layout", (other, 10));
+            f.Document.UndoServer.UndoRecords[0].Undo(f.Document);
+            f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
+            group.AddObject(a.InstanceGuid);
+            f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(group, a) && !Holds(group, loose), "Refresh grouped an independent object after Undo");
+        });
         check("The recorded layout is the exit boundary for the next member drag", () =>
         {
             using var f = new Fixture();

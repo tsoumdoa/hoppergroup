@@ -304,17 +304,17 @@ namespace HopperGroup
         private void AcceptAppliedLayout()
         {
             // An object without a settled position had no usable bounds until now.
-            var objects = GetManagedObjects();
-            var moved = objects.Where(obj => !_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
-                || settled != GetMovementPosition(obj)).ToList();
-            // A script can also record before it moves anything. Keep the exit
-            // boundaries then. A panel can be resized without moving its pivot.
-            if (moved.Count == 0 && !objects.Any(obj => _cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds)
-                && bounds != obj.Attributes.Bounds)) return;
+            // A panel can be resized, moving its center, without moving its pivot.
+            var changed = GetManagedObjects().Where(obj =>
+                !_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
+                || settled != GetMovementPosition(obj)
+                || (_cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds) && bounds != obj.Attributes.Bounds)).ToList();
+            // A script can also record before it moves anything. Keep the exit boundaries then.
+            if (changed.Count == 0) return;
             // Keep earlier manual edits available to the next Refresh. They apply to
-            // stationary objects only: the layout placed the moved ones afterwards.
+            // unchanged objects only: the layout placed the others afterwards.
             CaptureAllTargetEdits();
-            foreach (var obj in moved.Where(IsPlaceable)) _acceptedPlacements[obj.InstanceGuid] = _editVersion;
+            foreach (var obj in changed.Where(IsPlaceable)) _acceptedPlacements[obj.InstanceGuid] = _editVersion;
             RebuildGroupCache();
             RememberSettledLayout();
         }
@@ -1065,6 +1065,8 @@ namespace HopperGroup
                 return;
             }
             if (_observedTargets.TryGetValue(id, out var previous) && previous.SetEquals(group.ObjectIDs)) return;
+            // A group that was already empty has not been edited.
+            if (previous == null && group.ObjectIDs.Count == 0) return;
             var members = new HashSet<Guid>(group.ObjectIDs);
             _observedTargets[id] = members;
             _editVersion = observedAt;
