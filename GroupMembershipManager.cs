@@ -309,8 +309,9 @@ namespace HopperGroup
                 !_settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
                 || settled != GetMovementPosition(obj)
                 || (_cachedLeafBounds.TryGetValue(obj.InstanceGuid, out var bounds) && bounds != obj.Attributes.Bounds)).ToList();
-            // A script can also record before it moves anything. Keep the exit boundaries then.
-            if (changed.Count == 0) return;
+            // A script can also record before it moves anything. Keep the exit boundaries
+            // then. A first measurement alone does not show that a layout was applied.
+            if (!changed.Any(obj => _settledObjectPositions.ContainsKey(obj.InstanceGuid))) return;
             // Keep earlier manual edits available to the next Refresh. They apply to
             // unchanged objects only: the layout placed the others afterwards.
             CaptureAllTargetEdits();
@@ -1065,10 +1066,10 @@ namespace HopperGroup
                 return;
             }
             if (_observedTargets.TryGetValue(id, out var previous) && previous.SetEquals(group.ObjectIDs)) return;
-            // A group that was already empty has not been edited.
-            if (previous == null && group.ObjectIDs.Count == 0) return;
             var members = new HashSet<Guid>(group.ObjectIDs);
             _observedTargets[id] = members;
+            // A group first seen empty has not been edited, but its first members will be.
+            if (previous == null && members.Count == 0) return;
             _editVersion = observedAt;
             if (previous == null || !members.IsSubsetOf(previous))
                 _pendingTargetEdits[id] = observedAt;

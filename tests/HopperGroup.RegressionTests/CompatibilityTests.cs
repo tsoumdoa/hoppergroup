@@ -209,16 +209,16 @@ internal static partial class PolicyTests
         check($"An object first measured during formatting stays where it was put (member: {member})", () =>
         {
             using var f = new Fixture();
-            var late = new Obj(-200); var added = new Obj(200);
+            var late = new Obj(-200); var added = new Obj(200); var other = new Obj(3000);
             late.Attributes.Bounds = default;
             var child = f.Group(new Obj(100));
             var parent = f.Group(child, new Obj(-300), new Obj(500));
-            f.Document.AddBatch(late, added);
+            f.Document.AddBatch(late, added, other);
             if (member) parent.AddObject(late.InstanceGuid);
             f.Start();
             late.Attributes.Bounds = new System.Drawing.RectangleF(-200, 0, 10, 10);
             child.AddObject(added.InstanceGuid);
-            Format(f, "layout", (late, 350));
+            Format(f, "layout", (late, 350), (other, 10));
             f.Manager.RefreshAllObjects();
             Assert(Holds(parent, late) == member && !Holds(child, late), "Refresh regrouped a formatted object");
         });
@@ -256,6 +256,44 @@ internal static partial class PolicyTests
             f.Document.RaiseUndoStateChanged(GH_UndoOperation.Undo);
             f.Manager.RefreshAllObjects();
             Assert(Holds(group, a) && !Holds(group, loose), "Refresh grouped an independent object after Undo");
+        });
+        check("A first measurement does not make an early record look like a layout", () =>
+        {
+            using var f = new Fixture();
+            var b = new Obj(10); var late = new Obj(1000);
+            var group = f.Group(new Obj(0), b);
+            f.Start();
+            f.Document.Selection.Add(b);
+            f.Drag(b, 30);
+            late.Attributes.Bounds = default;
+            f.Document.Add(late);
+            late.Attributes.Bounds = new System.Drawing.RectangleF(1000, 0, 10, 10);
+            f.Document.Record("Move", new GH_PivotAction(late), new GH_PivotAction(b));
+            late.Move(-980); b.Move(30);
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, late), "the new object lost its independence");
+            Assert(!Holds(group, b), "the exit boundary was reset");
+        });
+        foreach (var gg in new[] { false, true })
+        check($"Members placed in an empty parent stay there on Refresh (after GG: {gg})", () =>
+        {
+            using var f = new Fixture();
+            var direct = new Obj(150); var added = new Obj(200); var x = new Obj(3000); var y = new Obj(3100);
+            var child = f.Group(new Obj(100));
+            var unrelated = f.Group(y);
+            f.Document.AddBatch(direct, added, x);
+            f.Start();
+            child.AddObject(added.InstanceGuid);
+            var parent = f.Group();
+            if (gg)
+            {
+                f.Document.Selection.Add(x); f.Document.Selection.Add(unrelated);
+                f.Canvas.GG();
+                Assert(Holds(unrelated, x), "the unrelated GG did nothing");
+            }
+            parent.AddObject(child.InstanceGuid); parent.AddObject(direct.InstanceGuid);
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(parent, direct) && !Holds(child, direct), "Refresh overrode the explicit parent");
         });
         check("The recorded layout is the exit boundary for the next member drag", () =>
         {
