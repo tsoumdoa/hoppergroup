@@ -15,8 +15,7 @@ internal static partial class PolicyTests
     // The label is display text: no test may depend on it.
     private static void Format(Fixture f, string label, params (Obj obj, float dx)[] moves)
     {
-        var actions = moves.Select((move, i) => i == 0 ? new GH_LayoutAction(move.obj) : new GH_PivotAction(move.obj))
-            .ToArray<IGH_UndoAction>();
+        var actions = moves.Select(move => (IGH_UndoAction)new GH_PivotAction(move.obj)).ToArray();
         foreach (var (obj, dx) in moves) obj.Move(dx);
         f.Document.Record(label, actions);
     }
@@ -56,6 +55,72 @@ internal static partial class PolicyTests
             Reconcile(f, other, refresh);
             Assert(Holds(first, a) && Holds(first, b) && !Holds(second, b) && Holds(second, c) && Holds(second, d),
                 "formatting moved a member into the neighbouring group");
+        });
+        foreach (var kind in new[] { "pivots", "layouts", "both" })
+        check($"Pivot and panel layout records are both recognized ({kind})", () =>
+        {
+            using var f = new Fixture();
+            var b = new Obj(20); var c = new Obj(40);
+            var group = f.Group(new Obj(0), b, c);
+            f.Start();
+            var record = new IGH_UndoAction[]
+            {
+                kind == "layouts" ? new GH_LayoutAction(b) : new GH_PivotAction(b),
+                kind == "pivots" ? new GH_PivotAction(c) : new GH_LayoutAction(c)
+            };
+            b.Move(300); c.Move(600);
+            f.Document.Record("layout", record);
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(group, b) && Holds(group, c), "a layout record was not recognized");
+        });
+        check("Shift held while choosing a menu command does not hide a recorded layout", () =>
+        {
+            using var f = new Fixture();
+            var b = new Obj(20);
+            var group = f.Group(new Obj(0), b);
+            f.Start();
+            Control.ModifierKeys = Keys.Shift;
+            try { Format(f, "layout", (b, 300)); }
+            finally { Control.ModifierKeys = Keys.None; }
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(group, b), "a modifier other than Alt rejected the layout");
+        });
+        check("A moved member stays in its parent when formatted over an edited child", () =>
+        {
+            using var f = new Fixture();
+            var moved = new Obj(-200); var added = new Obj(200);
+            var child = f.Group(new Obj(100));
+            var parent = f.Group(child, moved, new Obj(500));
+            f.Document.Add(added);
+            f.Start();
+            child.AddObject(added.InstanceGuid);
+            Format(f, "layout", (moved, 350));
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(parent, moved) && !Holds(child, moved), "Refresh reparented a formatted member");
+        });
+        check("A loose object formatted over a group stays independent on Refresh", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(200));
+            var loose = new Obj(1000);
+            f.Document.Add(loose);
+            f.Start();
+            Format(f, "layout", (loose, -900));
+            f.Manager.RefreshAllObjects();
+            Assert(!Holds(group, loose), "Refresh grouped a formatted loose object");
+        });
+        check("A recorded layout keeps an earlier edit to an empty child", () =>
+        {
+            using var f = new Fixture();
+            var stationary = new Obj(150); var first = new Obj(100); var second = new Obj(200); var other = new Obj(3000);
+            var child = f.Group();
+            var parent = f.Group(child, stationary, new Obj(-200), new Obj(500));
+            f.Document.AddBatch(first, second, other);
+            f.Start();
+            child.AddObject(first.InstanceGuid); child.AddObject(second.InstanceGuid);
+            Format(f, "layout", (other, 100));
+            f.Manager.RefreshAllObjects();
+            Assert(Holds(child, stationary) && !Holds(parent, stationary), "the first members of an empty child were forgotten");
         });
         check("The recorded layout is the exit boundary for the next member drag", () =>
         {

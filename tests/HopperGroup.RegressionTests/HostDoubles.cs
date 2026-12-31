@@ -373,11 +373,14 @@ namespace Grasshopper.Kernel.Undo.Actions
         public void Undo(GH_Document document) => document.Add(obj);
         public void Redo(GH_Document document) => document.Delete(obj);
     }
-    public class GH_PivotAction : IGH_UndoAction
+    // Siblings in Grasshopper: neither derives from the other.
+    public class GH_PivotAction : LayoutUndo { public GH_PivotAction(IGH_DocumentObject obj) : base(obj) { } }
+    public class GH_LayoutAction : LayoutUndo { public GH_LayoutAction(IGH_DocumentObject obj) : base(obj) { } }
+    public abstract class LayoutUndo : IGH_UndoAction
     {
         private readonly IGH_DocumentObject obj;
         private PointF pivot;
-        public GH_PivotAction(IGH_DocumentObject obj) { this.obj = obj; pivot = obj.Attributes.Pivot; }
+        protected LayoutUndo(IGH_DocumentObject obj) { this.obj = obj; pivot = obj.Attributes.Pivot; }
         public void Undo(GH_Document document)
         {
             var now = obj.Attributes.Pivot;
@@ -388,10 +391,6 @@ namespace Grasshopper.Kernel.Undo.Actions
             pivot = now;
         }
         public void Redo(GH_Document document) => Undo(document);
-    }
-    public class GH_LayoutAction : GH_PivotAction
-    {
-        public GH_LayoutAction(IGH_DocumentObject obj) : base(obj) { }
     }
     public class GH_GenericObjectAction : IGH_UndoAction
     {

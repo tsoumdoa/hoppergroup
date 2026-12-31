@@ -296,18 +296,23 @@ namespace HopperGroup
         private bool RecordsAppliedLayout(GH_UndoRecord record) =>
             record != null && record.Actions.Count > 0
             && record.Actions.All(action => action is GH_PivotAction || action is GH_LayoutAction)
-            && Control.ModifierKeys == Keys.None && Control.MouseButtons == MouseButtons.None
-            && _canvas?.IsActiveInteraction != true
-            && GetManagedObjects().Any(obj => _settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
-                && settled != GetMovementPosition(obj));
+            && Control.ModifierKeys != Keys.Alt && Control.MouseButtons == MouseButtons.None
+            && _canvas?.IsActiveInteraction != true;
 
         // Accept the current links and outlines, as after Undo. Any other pending
         // move is accepted too: the record does not expose which objects it covers.
         private void AcceptAppliedLayout()
         {
-            // Keep earlier manual edits available to the next Refresh.
-            CaptureTargetEdits();
+            var moved = GetManagedObjects().Where(obj =>
+                _settledObjectPositions.TryGetValue(obj.InstanceGuid, out var settled)
+                && settled != GetMovementPosition(obj)).ToList();
+            if (moved.Count == 0) return;
+            // Keep earlier manual edits available to the next Refresh, including
+            // members added to a group that was empty. They apply to stationary
+            // objects only: the layout placed the moved ones after those edits.
             RebuildGroupCache();
+            CaptureTargetEdits();
+            foreach (var obj in moved.Where(IsPlaceable)) _acceptedPlacements[obj.InstanceGuid] = _editVersion;
             RememberSettledLayout();
         }
 
