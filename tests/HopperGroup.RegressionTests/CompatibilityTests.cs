@@ -21,10 +21,18 @@ internal static partial class PolicyTests
 {
     // HopperFormat captures every old pivot, applies the layout, then records once.
     // The label is display text: no test may depend on it.
-    private static void Format(Fixture f, string label, params (Obj obj, float dx)[] moves)
+    private static void Format(Fixture f, string label, params (Obj obj, float dx)[] moves) =>
+        Format(f, label, true, moves);
+
+    private static void Format(Fixture f, string label, bool scoped, params (Obj obj, float dx)[] moves)
     {
         var actions = moves.Select(move => (IGH_UndoAction)new GH_PivotAction(move.obj)).ToArray();
         foreach (var (obj, dx) in moves) obj.Move(dx);
+        if (!scoped)
+        {
+            f.Document.Record(label, actions);
+            return;
+        }
         f.Document.RecordLayout(new HopperFormat.FormatUndoRecord
         {
             Name = label, HopperLayoutObjectIds = moves.Select(move => move.obj.InstanceGuid).ToArray()
@@ -39,6 +47,43 @@ internal static partial class PolicyTests
 
     private static void RunCompatibility(Action<string, Action> check)
     {
+        foreach (var kind in new[] { "none", "scoped", "unscoped" })
+        foreach (var refresh in new[] { false, true })
+        check($"New object positioned after insertion stays independent (format: {kind}, Refresh: {refresh})", () =>
+        {
+            using var f = new Fixture();
+            var group = f.Group(new Obj(0), new Obj(200));
+            var formatted = new Obj(3000); var other = new Obj(4000);
+            f.Document.Add(formatted); f.Document.Add(other);
+            f.Start();
+            var added = new Obj(1000);
+            f.Document.Add(added);
+            added.Move(-900); // final pivot set after ObjectsAdded, inside the group outline
+            if (kind == "scoped") Format(f, "layout", (formatted, 50));
+            if (kind == "unscoped") Format(f, "layout", false, (formatted, 50));
+            Reconcile(f, other, refresh);
+            Assert(!Holds(group, added), "an unrelated layout made a new object join a group");
+        });
+
+        foreach (var kind in new[] { "none", "scoped", "unscoped" })
+        foreach (var refresh in new[] { false, true })
+        check($"Pasted group keeps its members (format: {kind}, Refresh: {refresh})", () =>
+        {
+            using var f = new Fixture();
+            var formatted = new Obj(3000); var other = new Obj(4000);
+            f.Document.Add(formatted); f.Document.Add(other);
+            f.Start();
+            var a = new Obj(0); var b = new Obj(20);
+            var group = new GH_Group(f.Document);
+            group.AddObject(a.InstanceGuid); group.AddObject(b.InstanceGuid);
+            f.Document.AddBatch(a, b, group);
+            a.Move(1500); b.Move(1500); // paste offset applied after ObjectsAdded
+            if (kind == "scoped") Format(f, "layout", (formatted, 50));
+            if (kind == "unscoped") Format(f, "layout", false, (formatted, 50));
+            Reconcile(f, other, refresh);
+            Assert(Holds(group, a) && Holds(group, b), "a pasted group lost members");
+        });
+
         check("Opening a file tracks members read after HopperGroup before the first drag", () =>
         {
             using var f = new Fixture();

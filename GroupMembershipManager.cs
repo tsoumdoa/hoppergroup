@@ -1143,8 +1143,17 @@ namespace HopperGroup
             }
 
             _reanchoredObjects.Clear();
-            _newGroupIdsSinceSettled.Clear();
-            _newObjectIdsSinceSettled.Clear();
+            if (scope == null)
+            {
+                _newGroupIdsSinceSettled.Clear();
+                _newObjectIdsSinceSettled.Clear();
+            }
+            else
+            {
+                // An unrelated insertion may still be waiting for its final pivot.
+                // Format reports only the objects it placed, never whole groups.
+                _newObjectIdsSinceSettled.ExceptWith(scope);
+            }
             _hasSettledLayout = true;
         }
 
